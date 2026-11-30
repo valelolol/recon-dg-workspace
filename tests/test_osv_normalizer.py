@@ -205,3 +205,108 @@ class TestReportJsonValid:
         assert "risk" in report
         assert isinstance(report["risk"], dict)
         assert "vulnerability_id" in report["findings"][0]
+
+
+def _v260_shape() -> dict:
+    """OSV-Scanner 2.6.0 shape for one package.
+
+    Fixed versions live in the package-level ``vulnerabilities`` entries
+    (``affected[].ranges[].events[].fixed``), NOT on the group summary. This
+    mirrors the real scan output, where ``group["fixed_versions"]`` is absent.
+    """
+    return {
+        "results": [
+            {
+                "packages": [
+                    {
+                        "package": {"name": "pyyaml", "version": "5.1", "ecosystem": "PyPI"},
+                        "groups": [
+                            {
+                                "ids": ["PYSEC-2020-176", "GHSA-3pqx-4fqf-j49f"],
+                                "aliases": ["CVE-2019-20477", "GHSA-3pqx-4fqf-j49f", "PYSEC-2020-176"],
+                                "max_severity": 9.8,
+                            }
+                        ],
+                        "vulnerabilities": [
+                            {
+                                "id": "PYSEC-2020-176",
+                                "aliases": ["CVE-2019-20477", "GHSA-3pqx-4fqf-j49f"],
+                                "affected": [
+                                    {
+                                        "package": {"ecosystem": "PyPI", "name": "pyyaml", "purl": "pkg:pypi/pyyaml"},
+                                        "ranges": [
+                                            {
+                                                "events": [{"introduced": "5.1"}, {"fixed": "5.2b1"}],
+                                                "type": "ECOSYSTEM",
+                                            },
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "id": "GHSA-3pqx-4fqf-j49f",
+                                "aliases": ["CVE-2019-20477", "PYSEC-2020-176"],
+                                "affected": [
+                                    {
+                                        "package": {"ecosystem": "PyPI", "name": "pyyaml", "purl": "pkg:pypi/pyyaml"},
+                                        "ranges": [
+                                            {"events": [{"introduced": "5.1"}, {"fixed": "5.2"}], "type": "ECOSYSTEM"},
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            }
+        ],
+        "experimental_config": {"licenses": {"summary": False}},
+    }
+
+
+class TestV260FixedVersions:
+    def test_fixed_versions_from_vulnerabilities(self, tmp_path: Path) -> None:
+        """2.6.0 shape: fixed versions are resolved from package-level vulnerabilities."""
+        report = normalize(str(_write(tmp_path, _v260_shape())))
+        assert len(report["findings"]) == 1
+        f = report["findings"][0]
+        # Union of fixed versions across the group's advisory ids (PYSEC + GHSA alias).
+        assert f["fixed_versions"] == ["5.2b1", "5.2"]
+        assert f["vulnerability_id"] == "PYSEC-2020-176"
+
+    def test_no_fixed_version_not_invented(self, tmp_path: Path) -> None:
+        """A group with no ``fixed`` events anywhere stays empty — never invented."""
+        obj = _v260_shape()
+        for v in obj["results"][0]["packages"][0]["vulnerabilities"]:
+            for r in v["affected"][0]["ranges"]:
+                r["events"] = [{"introduced": "5.1"}]
+        report = normalize(str(_write(tmp_path, obj)))
+        assert report["findings"][0]["fixed_versions"] == []
+
+    def test_group_and_vulnerabilities_are_unioned(self, tmp_path: Path) -> None:
+        """Group-level fixed_versions and vulnerabilities-based are unioned (no dupes)."""
+        obj = _v260_shape()
+        obj["results"][0]["packages"][0]["groups"][0]["fixed_versions"] = ["5.1.1"]
+        report = normalize(str(_write(tmp_path, obj)))
+        assert report["findings"][0]["fixed_versions"] == ["5.1.1", "5.2b1", "5.2"]
+
+    def test_no_temp_key_leaks_into_report(self, tmp_path: Path) -> None:
+        report = normalize(str(_write(tmp_path, _v260_shape())))
+        for f in report["findings"]:
+            assert "_vuln_fixed_versions" not in f
+
+    def test_versions_taken_verbatim(self, tmp_path: Path) -> None:
+        """Fix versions are preserved verbatim (no "latest" coercion, order kept)."""
+        obj = _v260_shape()
+        # A git-SHA-like fixed version is preserved here (filtering to real
+        # versions is the remediation module's responsibility, not the normalizer's).
+        for v in obj["results"][0]["packages"][0]["vulnerabilities"]:
+            if v["id"] == "GHSA-3pqx-4fqf-j49f":
+                v["affected"][0]["ranges"][0]["events"] = [
+                    {"introduced": "5.1"},
+                    {"fixed": "1dd69c5c5982fae7c87a620d487c2ebf7a6b436b"},
+                ]
+        report = normalize(str(_write(tmp_path, obj)))
+        assert report["findings"][0]["fixed_versions"] == [
+            "5.2b1", "1dd69c5c5982fae7c87a620d487c2ebf7a6b436b",
+        ]

@@ -63,6 +63,69 @@ def recommendation_for(package: str, version: str, advisory: str) -> str:
     return f"Review and upgrade {package} (current {version}) against advisory {advisory}."
 
 
+def _fixed_versions_from_affected(affected) -> list:
+    """Collect scanner-provided fixed versions from one vulnerability's affected ranges.
+
+    Reads the ``fixed`` events from ``affected[].ranges[].events`` — the
+    authoritative OSV-Scanner statement of which versions are fixed.  Versions
+    are taken verbatim (never "latest"/"best-ified"); duplicates are collapsed
+    preserving first-seen order.  Returns an empty list when no fixed version
+    is present.
+    """
+    out: list = []
+    seen: set = set()
+    for a in affected or []:
+        if not isinstance(a, dict):
+            continue
+        for r in a.get("ranges") or []:
+            if not isinstance(r, dict):
+                continue
+            for e in r.get("events") or []:
+                if not isinstance(e, dict):
+                    continue
+                f = e.get("fixed")
+                if f is None:
+                    continue
+                f = str(f)
+                if f and f not in seen:
+                    seen.add(f)
+                    out.append(f)
+    return out
+
+
+def _fixed_versions_for_ids(ids, aliases, vulnerabilities) -> list:
+    """Return the scanner-provided fixed versions for a group's advisories.
+
+    OSV-Scanner 2.6.0 does NOT carry ``fixed_versions`` on the group summary —
+    the authoritative remediation versions live in each package-level
+    ``vulnerabilities`` entry's ``affected[].ranges[].events``.  A group lists
+    the ids of the advisories it represents (``ids`` plus ``aliases``); we union
+    the fixed versions across all vulnerability entries whose ``id`` matches one
+    of them, in deterministic (ids then aliases) order.  Returns an empty list
+    when the scanner supplies no fixed version.
+    """
+    by_id: dict = {}
+    for v in vulnerabilities or []:
+        if not isinstance(v, dict):
+            continue
+        vid = v.get("id")
+        if vid is None:
+            continue
+        by_id.setdefault(vid, _fixed_versions_from_affected(v.get("affected")))
+    ordered: list = list(ids or [])
+    for a in aliases or []:
+        if a not in ordered:
+            ordered.append(a)
+    out: list = []
+    seen: set = set()
+    for vid in ordered:
+        for fv in by_id.get(vid, []):
+            if fv and fv not in seen:
+                seen.add(fv)
+                out.append(fv)
+    return out
+
+
 def normalize(osv_path: str) -> Dict[str, Any]:
     """Read OSV-Scanner JSON and return a normalized Recon-DG report."""
     with open(osv_path, "r", encoding="utf-8") as f:
@@ -85,6 +148,10 @@ def normalize(osv_path: str) -> Dict[str, Any]:
             pkg_ver = pkg.get("version", "?")
             eco = pkg.get("ecosystem", "?")
             packages_seen.add((pkg_name, pkg_ver, eco))
+            # Package-level vulnerability details (OSV-Scanner 2.6.0): each entry
+            # carries the authoritative affected ranges / fixed versions. The
+            # group summaries do not, so fixed versions are resolved here.
+            vulnerabilities = pkg_entry.get("vulnerabilities") or []
 
             for group in pkg_entry.get("groups", []):
                 ids = group.get("ids", [])
@@ -108,6 +175,12 @@ def normalize(osv_path: str) -> Dict[str, Any]:
                         "published": group.get("published"),
                         "vulnerability_spec": group.get("vulnerability_spec"),
                         "fixed_versions": group.get("fixed_versions", []),
+                        # Scanner-provided fixed versions from the package-level
+                        # ``vulnerabilities`` entries; merged into
+                        # ``fixed_versions`` after the loop (see below) so they
+                        # do not leak into the report until combined with the
+                        # group-level values.
+                        "_vuln_fixed_versions": _fixed_versions_for_ids(ids, aliases, vulnerabilities),
                         "ai_explanations": [],
                     }
                 else:
@@ -128,6 +201,16 @@ def normalize(osv_path: str) -> Dict[str, Any]:
     finding_list = sorted(findings.values(), key=lambda f: (
         -float(f["severity_score"]) if f["severity_score"] is not None else 0.0
     ))
+    # Merge the scanner-provided fixed versions resolved from the package-level
+    # ``vulnerabilities`` entries into each finding (union with the group-level
+    # values, preserving first-seen order), then drop the temporary helper key.
+    for f in finding_list:
+        vuln_fixed = f.pop("_vuln_fixed_versions", [])
+        merged = list(f["fixed_versions"])
+        for v in vuln_fixed:
+            if v not in merged:
+                merged.append(v)
+        f["fixed_versions"] = merged
     high_count = sum(1 for f in finding_list if f["severity_score"] is not None and f["severity_score"] >= 7.0)
 
     report: Dict[str, Any] = {

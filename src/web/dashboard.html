@@ -141,32 +141,47 @@ document.getElementById("package-search")
 function render(){
   const app=document.getElementById('app');
   if(!report){app.innerHTML='';return;}
+  if(!Array.isArray(report.findings)) report.findings=[];
   const src=report.source_path||'';
   const mode=report.scan_mode||'';
   const sub=document.getElementById('subtitle');
   sub.textContent=`source: ${src||'(unnamed)'} · ${mode||'unknown mode'} · `
     +`${report.turns_used||0}/${report.max_turns||0} turns · `
     +`${report.used_llm?'LLM supplied (may still fall back to deterministic policy)':'no LLM supplied'}`;
+  if(report.error){
+    sub.replaceChildren(textEl('span',['class','error'],
+      'Report could not be loaded: '+report.error+'. No findings are shown.'));
+  }
 
   // Summary cards
   const sum=document.getElementById('summary'); sum.innerHTML='';
   const risk=report.risk||{};
   const riskStatus=risk.status||'unknown';
-  const riskText=risk.score==null?
-    (riskStatus==='unavailable'?'unavailable':'unreported')
-    :fmtScore(risk.score);
+  // Topology is only treated as known when the report carries a real score;
+  // a missing/unknown risk block must never be presented as a known topology.
+  const topoKnown=riskStatus!=='unavailable' && risk.score!=null;
+  const phei=report.phei||{};
+  const systemic=report.systemic_risk||{};
+  const pheiText=phei.score==null?
+    (phei.status==='unavailable'?'unavailable':'unreported')
+    :fmtScore(phei.score);
+  const sysText=systemic.score==null?
+    (systemic.status==='unavailable'?'unavailable':'unreported')
+    :fmtScore(systemic.score);
   const cards=[
-    ['Findings', String(report.findings_count||report.findings.length||0)],
-    ['High severity', String(report.high_severity_count||0)],
-    ['Systemic risk (PHEI)', riskStatus==='unavailable'?'unavailable':riskText],
-    ['Severity threshold', report.severity_threshold?fmtScore(report.severity_threshold):'—'],
+    ['Findings', String(report.findings_count||report.findings.length||0), false],
+    ['High severity', String(report.high_severity_count||0), false],
+    ['PHEI (topology-only)', pheiText, pheiText==='unavailable'],
+    ['Systemic risk', sysText, sysText==='unavailable'],
+    ['Severity threshold', report.severity_threshold?fmtScore(report.severity_threshold):'—', false],
   ];
   const g=el('div',['class','grid']);
-  cards.forEach(([k,v],i)=>{
+  cards.forEach(([k,v,unavailable],i)=>{
     const c=el('div',['class','card']);
-    if(i===2 && riskStatus==='unavailable') c.style.borderColor='#4a3a3f';
+    if(i===2 && !topoKnown) c.style.borderColor='#4a3a3f';
+    if(i===3 && unavailable) c.style.borderColor='#4a3a3f';
     c.appendChild(textEl('div',['class','k'],k));
-    c.appendChild(textEl('div',['class','v '+(i===2?'muted':'')], v));
+    c.appendChild(textEl('div',['class','v '+(unavailable?'muted':'')], v));
     g.appendChild(c);
   });
   sum.appendChild(g);
@@ -177,12 +192,25 @@ function render(){
   // Topology
   const top=document.getElementById('topology'); top.innerHTML='';
   top.appendChild(textEl('h2',null,'Dependency topology'));
+  const topo=report.topology||{};
+  if(topo.status==='known'){
+    const stats=el('div',['class','note']);
+    stats.textContent='known topology: '+topo.node_count+' nodes, '+topo.edge_count+' edges';
+    top.appendChild(stats);
+    const edges=el('div',['class','chips']);
+    (topo.edges||[]).forEach(e=>{
+      const src=Array.isArray(e.source)?e.source.join('@'):e.source;
+      const tgt=Array.isArray(e.target)?e.target.join('@'):e.target;
+      edges.appendChild(textEl('span',['class','chip edge'],src+' -> '+tgt));
+    });
+    top.appendChild(edges);
+  }
   const pkgs=new Set((report.findings||[]).map(f=>f.package_name+'@'+f.version));
   const chips=el('div',['class','chips']);
   pkgs.forEach(p=>chips.appendChild(textEl('span',['class','chip pk'],p)));
   top.appendChild(chips);
   const tnote=el('div',['class','note']);
-  if(riskStatus==='unavailable'){
+  if(!topoKnown){
     tnote.textContent='No dependency relationships were reported (inventory-only input). '+
       'No score is fabricated; PHEI requires a known topology.';
   } else {
@@ -193,7 +221,9 @@ function render(){
 
   // Findings
   const fsec=document.getElementById('findings'); fsec.innerHTML='';
-  fsec.appendChild(textEl('h2',null,'Findings ('+(report.findings_count||0)+')'));
+  const findingsHeading=textEl('h2',null,'Findings ('+(report.findings_count||0)+')');
+  fsec.appendChild(findingsHeading);
+  let visibleFindings=0;
   (report.findings||[]).forEach((f,idx)=>{
 
   const packageName = String(f.package_name || "").toLowerCase();
@@ -247,7 +277,9 @@ if (severityFilter === "unknown") {
     box.appendChild(t);
     c.appendChild(box);
     fsec.appendChild(c);
+    visibleFindings++;
   });
+  findingsHeading.textContent='Findings ('+visibleFindings+' of '+(report.findings||[]).length+')';
   if(!(report.findings||[]).length){
     fsec.appendChild(textEl('p',['class','note'],'No findings in this report.'));
   }

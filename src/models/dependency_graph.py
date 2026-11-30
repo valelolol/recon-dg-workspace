@@ -1,6 +1,6 @@
 
-
 import networkx as nx
+from typing import Any
 
 
 class DependencyNode:
@@ -19,6 +19,9 @@ class DependencyGraph:
         self.nodes: dict[tuple[str, str], DependencyNode] = {} # Key: (package, version)
         self.edge_weights: dict[tuple[str, str], float] = {} # Key: (source, target)
         self.edge_availability: str = "none"  # "known" | "unavailable" | "none"
+        # Set by parsers that record provenance (e.g. src.parser.lockfile);
+        # None for graphs built without a recorded source (e.g. the mock).
+        self.provenance: Any = None
 
     def add_node(self, node: DependencyNode):
         key = (node.package_name, node.version)

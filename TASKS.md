@@ -9,7 +9,7 @@ recon-dg is a **dependency risk mapper**. One command must, for a given project:
 2. **Check** → look up known CVEs for each package via **OSV-Scanner** (the project's
    external vulnerability scanner — the project does *not* build a scanner from scratch);
    NVD/OSV data feeds the *engine's* enrichment layer, not the scanner.
-|**Score systemic risk** → not "this package has a flaw," but whether low-severity
+3. **Score systemic risk** → not "this package has a flaw," but whether low-severity
    flaws combine along critical dependency paths into a real threat. PHEI (topology-only
    path-max × impact-multiplicity, capped at 10.0) is a separate topology-based score;
    severity-aware systemic risk is computed by `calculate_systemic_risk()` and is distinct
@@ -48,9 +48,9 @@ the tree — treat it as not done until verified.
 
 | Task ID | Title | Track | Owner | Status | Depends on |
 |---------|-------|-------|-------|--------|-----------|
-| T-DE-01 | Parser: multi-format manifest support | Core | Vale | In progress | v0.1 contract (done) |
-| || T-DE-02 | Engine: real CVE lookups + PHEI reconciliation | Core | Vale | **Partial** (⚠️ T-DE-02 audit 2026-11-03: NVD/OSV wiring exists + 15 tests + clean scan, but live CVE data NOT demonstrated flowing into PHEI on a real project. Severity-to-PHEI mapping is an implementation gap (topology-only PHEI is the agreed target; severity is handled by `calculate_systemic_risk()`, not PHEI). W10 must demonstrate end-to-end: real scan → real CVE data → `calculate_systemic_risk()` on a controlled project.) | T-DE-01 |
-| || T-DE-03 | Reporter schema + deterministic fallback | Core | Vale | **Partial** (⚠️ Mode A: report schema + fallback — done; Mode B: dependency-graph serializer unimplemented per ROADMAP §W3 — blocks CVE→systemic-risk demo) | T-DE-01, T-DE-02 |
+| T-DE-01 | Parser: multi-format manifest support | Core | Vale | In progress (3/4: requirements.txt, pyproject.toml, go.mod; package.json remaining) | v0.1 contract (done) |
+| T-DE-02 | Engine: real CVE lookups + PHEI reconciliation | Core | Vale | **Done** (2026-11-27: live topology-to-risk integration verified on a controlled project — `uv lock` → `osv-scanner scan uv.lock` (exit 1, 18 findings) → `parse_uv_lock` (7 nodes / 7 edges, known topology) → `attach_findings` + `FindingsSeverityClient` → PHEI 6.0 (topology-only) + systemic risk 2.264 (severity-aware) → `report.json` → dashboard renders findings, topology, and both risk values. All 18 findings map to the exact lockfile package/version; nothing fabricated. 47 T-DE-02 unit tests pass; full suite 317 passed, 7 skipped, 29 subtests passed (re-verified 2026-11-27, includes the W10 dashboard test extension; 11 NVD integration tests pass). New files: `src/parser/lockfile.py`, `src/engine/findings_client.py`, `src/pipeline.py`, `src/reporter/topology_report.py`, `examples/controlled-project/`.) | T-DE-01 |
+| T-DE-03 | Reporter schema + deterministic fallback | Core | Vale | **Partial** (Mode A: report schema + fallback — done; Mode B: dependency-graph serializer implemented 2026-11-11, `3b7de56` — `generate_report_mode_b()` + contract fields + 251 test lines; end-to-end CVE→systemic-risk demo verified 2026-11-27 on `examples/controlled-project/` — see T-DE-02 entry) | T-DE-01, T-DE-02 |
 | T-DE-04 | Dashboard: graph + risk + per-package view | Core | Aliyan (provisional) | Not started | T-DE-02, T-DE-03 |
 | T-DE-05 | Standalone GUI (Windows/Linux): dashboard + local-model explanations | Core | Team | Not started | T-DE-04 |
 
@@ -304,6 +304,22 @@ Owner: Vale. Depends: parser (T-DE-01), reporter schema (T-DE-03).
   returned 0 findings — clean scan; normalizer produces dashboard-compatible JSON with
   `risk.status: "unavailable"`, `risk.score: null` for inventory-only input; 12 focused offline
   tests pass; full suite 272 tests pass)
+|- [x] Live topology-to-risk integration on a controlled project (W11 deliverable,
+  verified 2026-11-27): `src/parser/lockfile.py` (`parse_uv_lock`: uv.lock → DependencyGraph
+  with verified edges + provenance + known/unavailable topology), `src/engine/findings_client.py`
+  (`attach_findings` maps scanner findings to graph nodes by (package, version);
+  `FindingsSeverityClient` serves them in-memory to `calculate_systemic_risk` — no network),
+  `src/pipeline.py` (CLI: lockfile + OSV-Scanner JSON → additive report),
+  `src/reporter/topology_report.py` (`build_topology_report`: PHEI topology-only + severity-aware
+  systemic risk; never fabricated when topology or severity is missing). Verified flow:
+  real OSV-Scanner scan of `examples/controlled-project/uv.lock` (PyYAML 5.1, requests 2.28.0,
+  urllib3 1.21.1 — all pinned, all with known CVEs) → 18 findings, each on the exact
+  lockfile package/version → PHEI 6.0, systemic risk 2.264 →
+  `examples/controlled-project/report.json` → `python -m src.web --report report.json`
+  renders findings, topology (7 nodes / 7 edges), and both risk values in a real browser.
+  47 T-DE-02 unit tests pass (`tests/test_lockfile_parser.py`, `tests/test_topology_report.py`,
+  `tests/test_pipeline.py`); full suite 299 passed, 7 skipped, 29 subtests; NVD integration
+  suite 11 passed.
 
 ## Phase 3: Reporter & Agent Layer — December-critical → T-DE-03
 Owner: Vale. Depends: engine (T-DE-02).
@@ -341,9 +357,11 @@ Owner: Vale. Depends: engine (T-DE-02).
 ## Phase 4: Dashboard — December-critical (the visible deliverable) → T-DE-04
 Owner: Team. Depends: engine (T-DE-02) + reporter (T-DE-03).
 - [x] `src/web/` stdlib dashboard (read-only, 127.0.0.1, no third-party deps): `__init__.py`, `__main__.py`, `server.py`, `dashboard.html`
-- [x] `src/web/osv_normalizer.py` (6,851 bytes, untracked): normalizes OSV JSON for dashboard (corrected to dashboard contract)
-- [ ] Severity filter (numeric `severity_score` ≥ 7.0 threshold; null → Unknown)
-- [ ] Search bar (pending — no repository evidence of implementation as of 2026-11-06)
+- [x] `src/web/osv_normalizer.py` (committed): normalizes OSV JSON for dashboard (corrected to dashboard contract)
+- [ ] Severity filter (numeric `severity_score` ≥ 7.0 threshold; null → Unknown; select present in `dashboard.html` via PR #7 — W11 verification pending)
+- [ ] Search bar (implemented — `package-search` input present in `dashboard.html`, merged via PR #7 `feat/aliyan-w8-dashboard-filters`; checkbox pending W11 end-to-end verification)
+- [x] W10 dashboard validation (Christian, 2026-11-12): `tests/test_dashboard.py` 13 → 20 tests covering empty, non-object, malformed, unknown-topology, real-fixture insertion order, fixture schema gap, and normalizer → dashboard contract. `dashboard.html` hardened: missing `findings` no longer crashes `render()`; `report.error` is shown; missing/scoreless risk is rendered as unavailable topology. Verification: `python -m pytest tests/test_dashboard.py -q` → 20 passed (Windows, Python 3.15, repo `.venv`). Fixture schema gap documented in `docs/STATUS.md` (not resolved).
+- [x] T-DE-02 dashboard extension (verified 2026-11-27): `dashboard.html` now renders PHEI (topology-only) and Systemic risk as **separate summary cards**, plus the topology block (node/edge counts + edge list) from the T-DE-02 report. Verified in a real browser against `examples/controlled-project/report.json`: findings (18), topology (7 nodes / 7 edges + edges), PHEI 6.00, Systemic risk 2.26 all render.
 - [ ] Interactive graph visualization (deferred to W12)
 - [ ] Real-time risk score display with trend history (deferred)
 - [ ] Filter by ecosystem, severity threshold, node criticality (deferred)
@@ -367,6 +385,32 @@ Owner: Team. Depends: dashboard (T-DE-04).
 4. Require visible human approval before applying any patch.
 5. Apply only the approved patch; run a second scan.
 6. Report only verified results (no unverified claims).
+
+**Verified 2026-11-27 (Vale) — steps 4-6 on a sandbox copy of `examples/controlled-project/`
+(`/home/vale/.hermes/cache/scratch/recon-dg-demo-run`):**
+`src/remediation.py` (CLI: `python -m src.remediation`) displays the bounded fix proposal
+(fixed versions taken verbatim from OSV `affected[].ranges[].events`) and the proposed
+manifest diff; `apply` without an approval file exits code 2, and nothing is applied
+without an explicit approval line. The approved run (`APPROVED pyyaml==5.4` in
+`approval.txt`) updated the manifest (`PyYAML==5.1` → `PyYAML==5.4`) and regenerated the
+lockfile via `uv lock`; both files were backed up to `.orig` before the change. The rescan
+(`osv-scanner scan uv.lock`) verified the result: status `verified`, new=0, resolved=6
+(all pyyaml 5.1 advisories: PYSEC-2020-176, PYSEC-2020-96, PYSEC-2021-142,
+GHSA-3pqx-4fqf-j49f, GHSA-6757-jp84-gxfx, GHSA-8q59-q68h-6hv4), unchanged=30 (requests
+2.28.0 and urllib3 1.21.1 remain flagged), regressed=0; the original controlled project
+was left unmodified. The rescan is the only source of resolution.
+
+**Verified 2026-11-29 (Vale) — full December demo readiness rehearsal in a disposable copy
+(`/home/vale/.hermes/cache/scratch/recon-dg-rehearsal`), all six steps:**
+1. OSV-Scanner scan of the controlled `uv.lock` → 18 findings (exit code 1 = findings present; 0=clean, 1=findings, 2=internal error, 3=unknown).
+2. Report generation from the same lockfile + scan output → topology known (7 edges), PHEI 6.000, systemic risk 2.264.
+3. Dashboard serve (HTTP 200); search `pyyaml` → 3/18; severity ≥ 7.0 → 8/18, ≥ 9.0 → 4/18; deterministic explanations rendered with "no LLM supplied".
+4. Model explanation (local Bonsai 2.5, `OPENAI_MAX_TOKENS=1024`) → model output for 17/18 findings, deterministic fallback for 1; deterministic fallback always available.
+5–6. Remediation in the disposable copy (pyyaml 5.1 → 5.4): approval gate rejects without approval, approved patch applied, `uv lock` regenerated, OSV rescan → before 18 findings (pyyaml 3) → after 15 findings (pyyaml 0); urllib3/requests unchanged. The original controlled project was left unmodified.
+
+**Key correction (2026-11-29):** the local model now requires `OPENAI_MAX_TOKENS=1024` for model output; the previously documented 512 now falls back to deterministic (the reasoning model consumes the token budget on `reasoning_content`). See `docs/demo-validation/dec-8-rehearsal.md` (C08).
+
+**Final rehearsal runbook (2026-11-29, Vale):** `docs/demo-validation/dec-8-rehearsal.md` finalized — every command in § 4 cross-checked against the actual CLI (`src.pipeline`, `src.web`, `src.remediation propose`/`apply`/`verify`), and the approval-gate failure modes verified with live exit codes and messages (missing `--approval` flag → exit 2 "the following arguments are required: --approval"; missing approval file → exit 1 "approval file not found … (explicit approval is required)"; mismatched approval → exit 1 "approval does not match the proposal. Expected exactly: 'APPROVED pyyaml==5.4'. Refusing to apply."). W11 evidence table updated to the verified messages. Final rehearsal pending December 8.
 
 **Systemic risk vs. PHEI:** Systemic risk (CVE severity × topology) and PHEI (topology-only path-max × impact-multiplicity) are **separate results**. Risk is unavailable when topology or scoring evidence is missing.
 
@@ -442,9 +486,9 @@ Owner: Team. Depends: dashboard (T-DE-04).
 > NVD integration suite currently passes (11).
 
 ## Unresolved technical contradictions (do not guess)
-- Dashboard stack: **settled** — stdlib `src/web/` (read-only, 127.0.0.1, no third-party deps) is the December deliverable. Flask+D3 deferred to W12. The `src/web/osv_normalizer.py` (6,851 bytes, untracked) normalizes OSV JSON for the dashboard contract.
-- Search bar: pending — no repository evidence of implementation as of 2026-11-06. W9 plan step 3 marked "pending: search bar not yet implemented."
+- Dashboard stack: **settled** — stdlib `src/web/` (read-only, 127.0.0.1, no third-party deps) is the December deliverable. Flask+D3 deferred to W12. The `src/web/osv_normalizer.py` (committed) normalizes OSV JSON for the dashboard contract.
+- Search bar: implemented — `package-search` input + severity-filter select present in `src/web/dashboard.html` (merged via PR #7, `feat/aliyan-w8-dashboard-filters`); end-to-end verification against Mode B output is W11 (Aliyan).
 - Severity filter: plan expects numeric `severity_score` threshold (≥ 7.0 matches; below 7.0 = Unknown; null = Unknown).
-- go.mod indirect deps: unresolved — direct only or transitive? TASKS.md §DECISIONS.
+- go.mod indirect deps: resolved — RD-W10-01 (`docs/REVIEW-DECISIONS.md`): direct only by default; `include_indirect=True` opt-in for indirect modules.
 - **OSV severity mapping:** resolved — TASKS.md §DECISIONS (Low: 0.1–3.9, Medium: 4.0–6.9, High: 7.0–10.0).
 - Professor recommendations (agent handoffs with context blocks, evidence-grounded solutions, user approval before code changes, ML/model support, architecture diagrams) are **proposed design work pending team/sponsor agreement**; they are not implemented. The current remediation behavior is read-only (no manifest edits, no package installs, no execution of project code; no resolution claim without an after-scan).

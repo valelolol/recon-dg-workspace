@@ -1,11 +1,11 @@
 # STATUS — Recon-DG
 
-**Date:** 2026-11-09 (CST)
+**Date:** 2026-11-29 (CST)
 **Host:** vale-llm
-**Branch:** `feat/inventory-report`
-**Published baseline:** `83b10fb` ("feat: add opt-in explanations and read-only dashboard", 2026-10-19) — the current live tip of `feat/inventory-report`, pushed to `origin/feat/inventory-report`.
-**Current HEAD (local):** `11937e4a9a9ea60eeea64c510d35855e170cfe31` (W10 handoffs, 2026-11-09; uncommitted edits in working tree preserved).
-**Published tip:** `origin/feat/inventory-report` = `11937e4a9a9ea60eeea64c510d35855e170cfe31`.
+**Active branch:** `feat/inventory-report` (local working branch; `main` contains the W10→W11 merge via PR #15).
+**HEAD:** `44643be` ("docs(recon-dg): correct parser-status count to 2/4 and update PHEI wording across all docs").
+**Local worktree:** 14 modified + 16 untracked files (uncommitted W11 work: `src/parser/lockfile.py`, `src/engine/findings_client.py`, `src/pipeline.py`, `src/reporter/topology_report.py`, `src/remediation.py` (new remediation CLI), `examples/controlled-project/`, `src/web/dashboard.html` extension, demo-validation docs). Untracked local file `docs/REVIEW-DECISIONS.md` (2026-10-20 audit notes) preserved; it collides with the committed decision-log path created in `b899ce8` (RD-W10-01) — rename/move is a pending team decision. Stash `stash@{0}` (`premerge-local-edits`: a pre-merge copy of the NVD-wiring work, which is already committed on `main`) preserved — do not drop.
+**Published baseline:** `83b10fb` ("feat: add opt-in explanations and read-only dashboard", 2026-10-19) — last implementation baseline before the W10 serializer + dashboard-validation work (`b899ce8`, `3b7de56`, `d0d2d80`).
 
 `6129e14` ("feat(agent): add evidence-grounded remediation verification", 2026-10-10)
 is the last commit that changed implementation code before the explanation/dashboard slice.
@@ -30,6 +30,8 @@ TASKS.md, and docs/STATUS.md to reflect the published commit 83b10fb (explanatio
 dashboard committed and pushed). The full suite now runs **248 passed, 29 subtests**
 (2026-10-19 — reported historical result, date not independently verifiable from
 repository evidence). **Working tree:** tracked files unmodified at HEAD.
+
+*This session (2026-11-29):* ran the December demo readiness rehearsal end-to-end in a disposable copy; all six steps verified — OSV-Scanner scan (18 findings, exit 1), report generation (topology known, PHEI 6.000, systemic risk 2.264), dashboard serve (HTTP 200; search + severity filters verified), model explanation (local Bonsai 2.5 at `OPENAI_MAX_TOKENS=1024` → model output for 17/18 findings, deterministic fallback for the rest), and remediation in a disposable copy (pyyaml 5.1→5.4: 18 findings → 15, pyyaml 3 → 0; urllib3/requests unchanged). Full suite: 322 passed, 7 skipped, 29 subtests passed (2026-11-29). **Key correction:** the local model now requires `OPENAI_MAX_TOKENS=1024` for model output — the previously documented 512 now falls back to deterministic. **Final rehearsal runbook finalized** (`docs/demo-validation/dec-8-rehearsal.md` § 4 — every command cross-checked against the actual CLI, and approval-gate failure modes verified with live exit codes/messages: missing flag → exit 2, missing approval file → exit 1, mismatched approval → exit 1, refuse to apply; W11 evidence table updated to the verified messages). Docs updated only (`docs/demo-validation/`, `docs/STATUS.md`, `TASKS.md`); no implementation changes; no commit/push.
 
 ## Scope
 
@@ -101,7 +103,7 @@ produce invented dependency edges; risk scoring requires explicitly "known" topo
 
 ## Implementation state (current tree: `11937e4a9a9ea60eeea64c510d35855e170cfe31`; published baseline `83b10fb`)
 
-- **Parser (T-DE-01):** `requirements.txt` + `pyproject.toml` (PR #4, merged 5d1101d, 2026-11-02). `parse_pyproject_toml()` added with fixture `tests/fixtures/pyproject_with_deps.toml` and **5 new test methods** (`tests/test_parser.py`). `parse_package_json()` was **never merged** — committed `1ad2a7b` was reverted/discarded. The repo-root `pyproject.toml` declares no dependencies (confirmed by `test_repo_pyproject_has_no_dependencies`). **Status: 2/4 minimum formats (requirements.txt, pyproject.toml). Remaining to reach the ≥4 target: go.mod (W10 blocker).**
+- **Parser (T-DE-01):** `requirements.txt` + `pyproject.toml` (PR #4, merged 5d1101d, 2026-11-02). `parse_pyproject_toml()` added with fixture `tests/fixtures/pyproject_with_deps.toml` and **5 new test methods** (`tests/test_parser.py`). `parse_package_json()` was **never merged** — committed `1ad2a7b` was reverted/discarded. The repo-root `pyproject.toml` declares no dependencies (confirmed by `test_repo_pyproject_has_no_dependencies`). **Status: 3/4 minimum formats (requirements.txt, pyproject.toml, go.mod — go.mod merged in PR #10, `b899ce8`). Remaining to reach the ≥4 target: package.json (`parse_package_json()` was never merged; the W9-era claim that `1ad2a7b` added it is incorrect — that commit is docs-only).**
 |- **Engine (T-DE-02):** PHEI path-max scoring implemented
   (`calculate_path_weight` / `calculate_impact_multiplicity` / `calculate_phei`) +
   `UnavailableTopologyError` guard. NVD/OSV client code present
@@ -110,14 +112,25 @@ produce invented dependency edges; risk scoring requires explicitly "known" topo
   **no MOCK_CVE_DB fallback in production — removed 2026-11-03 per audit**.
   Real OSV-Scanner scan on repo root returned 0 findings (clean). 15 focused offline tests
   pass (`tests/test_risk_analyzer_nvd_integration.py`). Full suite: 275 tests pass.
+  **Live topology-to-risk integration verified 2026-11-27 (W11 deliverable):**
+  `parse_uv_lock` + `attach_findings` + `FindingsSeverityClient` + `build_topology_report`
+  on `examples/controlled-project/uv.lock` — 18 real scanner findings on the exact
+  lockfile packages (PyYAML 5.1, requests 2.28.0, urllib3 1.21.1), PHEI 6.0 (topology-only),
+  systemic risk 2.264 (severity-aware), report served and rendered by the dashboard.
+  See "W11 live topology-to-risk integration" below.
   **Audit note (2026-11-03):** `get_cve_severity` production path with no injected/default
   client returns `{}` (never MOCK_CVE_DB). Three new tests (13–15) prove API failure
   cannot produce mock findings.
-||**- Reporter (T-DE-03):** `RiskReport` dataclass + `src/reporter/interface.py` +
-||  `report_generator.py` present. Inventory serializer implemented; **dependency-graph
-||  serializer unimplemented**.
+- **Reporter (T-DE-03):** `RiskReport` dataclass + `src/reporter/interface.py` +
+  `report_generator.py` present. Inventory serializer implemented (Mode A). **Mode B
+  dependency-graph serializer implemented 2026-11-11** (`3b7de56`, PR #10): `RiskReport`
+  contract fields (findings, evidence, risk, remediation_plan, input, analysis_mode,
+  topology_status, warnings, vulnerability_lookup, packages, edges) +
+  `generate_report_mode_b()` (topology-only PHEI score; unavailable topology →
+  `phei_score = None`, no score fabricated; Mode B does not call `calculate_systemic_risk()`).
+  End-to-end CVE→systemic-risk demo pending W11.
 ||
-||**⚠️ W9 audit finding (2026-11-03, T-DE-02):** NVD/OSV client wiring **exists** and is covered by 15 focused offline tests (`tests/test_risk_analyzer_nvd_integration.py`). A clean real-project OSV-Scanner scan was run (0 findings, clean). **However, live CVE data has NOT been demonstrated flowing into the PHEI score on a real project.** The `get_cve_severity()` function is wired to `NVDClient.query_nvd_api()` → `query_osv_api()` and **no MOCK_CVE_DB fallback exists in production** (removed 2026-11-03). But `calculate_phei()` (risk_analyzer.py:186-190) computes `path_weight * impact_multiplicity` **without using `node_risks`** (the CVE-severity dict computed at lines 146-154). CVE severity is used in `calculate_systemic_risk()` (lines 224-258) but **not** in `calculate_phei()`. PHEI is **topology-only by design** (ROADMAP §7 resolved); severity is handled by `calculate_systemic_risk()`, not by `calculate_phei()`. T-DE-02 remains **partial** — the end-to-end demo must show live CVE data flowing into `calculate_systemic_risk()`.
+||**⚠️ W9 audit finding (2026-11-03, T-DE-02):** NVD/OSV client wiring **exists** and is covered by 15 focused offline tests (`tests/test_risk_analyzer_nvd_integration.py`). A clean real-project OSV-Scanner scan was run (0 findings, clean). **However, live CVE data has NOT been demonstrated flowing into the PHEI score on a real project.** The `get_cve_severity()` function is wired to `NVDClient.query_nvd_api()` → `query_osv_api()` and **no MOCK_CVE_DB fallback exists in production** (removed 2026-11-03). But `calculate_phei()` (risk_analyzer.py:186-190) computes `path_weight * impact_multiplicity` **without using `node_risks`** (the CVE-severity dict computed at lines 146-154). CVE severity is used in `calculate_systemic_risk()` (lines 224-258) but **not** in `calculate_phei()`. PHEI is **topology-only by design** (ROADMAP §7 resolved); severity is handled by `calculate_systemic_risk()`, not by `calculate_phei()`. T-DE-02 was **completed** in W11 (2026-11-27): the end-to-end demo — live CVE data flowing into `calculate_systemic_risk()` on a controlled project — was demonstrated and verified (see the "W11 live topology-to-risk integration" section below).
 ||  The **read-only stdlib dashboard** (`src/web/`) is
 ||  **committed** (83b10fb) — a stdlib `http.server` + `dashboard.html`, serving the
 |  report and its page; the full Flask+D3 dashboard (T-DE-04) is still not started.
@@ -152,8 +165,7 @@ produce invented dependency edges; risk scoring requires explicitly "known" topo
    is read-only and dependency-free.
 2. **Dependency-graph serializer (T-DE-03):** unimplemented; inventory-only input
    produces no risk score (by design, `risk.status == "unavailable"`).
-3. **Real NVD/OSV end-to-end scan:** Client code present; repo-root scan returned 0 findings (no known CVEs in project deps). **Gap:** no controlled project with known CVEs has been scanned end-to-end (W11 target).
-   against a real project.
+3. **Real NVD/OSV end-to-end scan:** Client code present; repo-root scan returned 0 findings (no known CVEs in project deps). **Resolved 2026-11-27:** a controlled project with known CVEs has been scanned end-to-end (`examples/controlled-project/` — see W11 live topology-to-risk integration section above): 18 findings, all mapped to exact lockfile package/version, PHEI 6.0 + systemic risk 2.264, rendered on the dashboard.
 4. **Edge-weight function (ROADMAP §7):** Resolved. Systemic risk is topology-only (path-max × impact-multiplicity, capped at 10.0). Severity is handled by `calculate_systemic_risk()`. No fabricated edge weights.
 
 ## Prior published baselines (historical)
@@ -185,7 +197,7 @@ produce invented dependency edges; risk scoring requires explicitly "known" topo
 - **Nick's W9 parser deliverable (W9-Nick.md, archived):** ✅ **3/4 minimum formats reached.** `parse_pyproject_toml()` (PR #4, merged `5d1101d`) + `parse_package_json()` (W9, committed `1ad2a7b`). The repo-root `pyproject.toml` declares **no** dependencies (confirmed by `test_repo_pyproject_has_no_dependencies`). **Status: 3/4 minimum formats (requirements.txt, pyproject.toml, package.json). Remaining to reach the ≥4 target: go.mod. Any additional formats listed in the task register are further scope, not part of the minimum-four count.**
 - **Christian's W9 dashboard validation (W9-Christian.md, archived):** ⏳ **Pending.** PR #5 merged as `423511f` (2026-11-02). `tests/test_e2e_risk.py` (6 passed, 7 skipped) + `docs/E2E_EXPECTED_RESULTS.md`. The 7 skipped tests require `examples/fixtures/sample_risk_report.json`, `load_known_topo_json()`, and `examples/fixtures/known_topology.json` — none exist. Skips are **not** passes. Christian's W9 scan-JSON test assignment (empty input, malformed input, unknown-topology) is **pending** until those three cases are present and verified. **Note: PR #5 is the historical W1-DE-03.T E2E skeleton only — it is NOT a completion of Christian's current W9 handoff (offline scan-JSON → normalized-report tests) unless those specific acceptance criteria are independently verified in the repo.**
 - **Vale's W9 real-project OSV-Scanner scan (W9-Vale.md, archived):** ✅ **Delivered (2026-11-03).** `src/web/osv_normalizer.py` corrected to dashboard contract. Real OSV-Scanner scan on the repo root (`osv-scanner scan . --experimental-exclude tests examples docs`) returned **0 findings** (clean scan; no known CVEs in project deps). Normalizer produces dashboard-compatible JSON (`risk.status: "unavailable"`, `risk.score: null` for inventory-only). 15 focused offline tests pass. `src/agent/normalizer.py` (445 lines) remains the older agent-format normalizer; `src/web/osv_normalizer.py` is the dashboard-format normalizer. No single canonical normalizer yet — two exist with different schemas. **NVD/OSV wiring complete (2026-11-03): `risk_analyzer.py` patched — `get_cve_severity(node_key)` calls `NVDClient.query_nvd_api()`, then `query_osv_api()`; MOCK_CVE_DB removed from production path (audit 2026-11-03). Full suite: 275 tests pass.**
-  **W10 deliverable (Vale):** end-to-end CVE-to-PHEI demo on controlled data. `calculate_phei()` (risk_analyzer.py:186-190) computes `path_weight * impact_multiplicity` **without using `node_risks`** (the CVE-severity dict). CVE severity IS used in `calculate_systemic_risk()` (lines 224-258) but **not** in `calculate_phei()`. The agreed PHEI target is **topology-only and separate from systemic risk** (ROADMAP §7 resolved); severity is handled by `calculate_systemic_risk()`, not by `calculate_phei()`. T-DE-02 remains **partial** — W10 must demonstrate the end-to-end: real scan → real CVE data → `calculate_systemic_risk()` on a controlled project.
+  **W10 deliverable (Vale):** end-to-end CVE-to-PHEI demo on controlled data. `calculate_phei()` (risk_analyzer.py:186-190) computes `path_weight * impact_multiplicity` **without using `node_risks`** (the CVE-severity dict). CVE severity IS used in `calculate_systemic_risk()` (lines 224-258) but **not** in `calculate_phei()`. The agreed PHEI target is **topology-only and separate from systemic risk** (ROADMAP §7 resolved); severity is handled by `calculate_systemic_risk()`, not by `calculate_phei()`. T-DE-02 **completed in W11 (2026-11-27):** the end-to-end (real scan → real CVE data → `calculate_systemic_risk()` on a controlled project) was demonstrated and verified (see the "W11 live topology-to-risk integration" section below).
 - **Aliyan's W9 bounded dashboard search/filter (W9-Aliyan.md, archived):** ⏳ **W10 deliverable (moved from W9).** No repository evidence of search bar or severity_score threshold filter in `src/web/dashboard.html`. No new files or edits to `dashboard.html` exist.
 - **Christian's W9 dashboard validation (W9-Christian.md, archived):** ⏳ **W10 deliverable (moved from W9).** PR #5 merged as `423511f` (2026-11-02). `tests/test_e2e_risk.py` (6 passed, 7 skipped) + `docs/E2E_EXPECTED_RESULTS.md`. The 7 skipped tests require `examples/fixtures/sample_risk_report.json`, `load_known_topo_json()`, and `examples/fixtures/known_topology.json` — none exist. Skips are **not** passes. Christian's W9 scan-JSON test assignment (empty input, malformed input, unknown-topology) is **pending** until those three cases are present and verified. **Note: PR #5 is the historical W1-DE-03.T E2E skeleton only — it is NOT a completion of Christian's current W9 handoff (offline scan-JSON → normalized-report tests) unless those specific acceptance criteria are independently verified in the repo.**
 - **Nick's W9 parser deliverable (W9-Nick.md, archived):** ✅ **3/4 minimum formats reached.** `parse_pyproject_toml()` (PR #4, merged `5d1101d`) + `parse_package_json()` (W9, committed `1ad2a7b`). The repo-root `pyproject.toml` declares **no** dependencies (confirmed by `test_repo_pyproject_has_no_dependencies`). **Status: 3/4 minimum formats (requirements.txt, pyproject.toml, package.json). Remaining to reach the ≥4 target: go.mod (W10 deliverable).**
@@ -207,6 +219,139 @@ produce invented dependency edges; risk scoring requires explicitly "known" topo
 - **AI backend:** **OpenAI/ChatGPT, Claude, or a custom endpoint** (user-selected); deterministic fallback when no provider configured.
 
 > **Interim-demo scope:** The Dec 9 presentation is an interim demonstration of progress toward the larger RECON-DG project — not a declaration that the full project is complete. The December deliverable is a working prototype (scan → graph → OSV findings → systemic risk → dashboard → AI explanation → bounded fix → human approval → rescan → verified results), not a finished application.
+
+## W10 dashboard validation (2026-11-12, Christian)
+
+- **Branch:** `mde-christian-e2e` (fast-forwarded to `origin/main` `21e73b4` before the change).
+- **Tests:** `tests/test_dashboard.py` extended from 13 to 20 tests. Verification:
+  `python -m pytest tests/test_dashboard.py -q` → **20 passed** (Windows, Python 3.15, repo `.venv`).
+  New cases: empty `{}` report, non-object JSON (`[]`, `null`, scalar), malformed/truncated JSON,
+  unknown topology (`risk.status == "unavailable"` and missing risk block), the committed
+  `docs/fixtures/report-fixture-demo.json` served verbatim in insertion order (no sort),
+  a characterisation test for the fixture schema gap, and `src/web/osv_normalizer.normalize`
+  output checked against the keys `dashboard.html` reads. No findings are invented: tests use
+  the existing `SYNTH-` sample or the committed fixture's real advisory data.
+- **Dashboard fixes (`src/web/dashboard.html`), found while validating:**
+  1. An empty `{}` or malformed report crashed `render()` (`report.findings.length` on
+     `undefined`), showing "Failed to load report: Cannot read properties of undefined".
+     A missing `findings` list is now treated as `[]` and the "No findings in this report."
+     message renders.
+  2. A malformed report (`{"error": "report is not valid JSON"}` from the server) now shows
+     "Report could not be loaded: …" instead of looking like a clean empty scan.
+  3. A report with no `risk` block (e.g. the demo fixture) was rendered as "Risk scoring uses
+     the known dependency topology". The topology is now treated as known only when
+     `risk.status != "unavailable"` and `risk.score` is non-null; otherwise the PHEI card gets
+     the red border and the "No score is fabricated" note.
+  4. The findings header used `findings_count || 0`; it now falls back to the list length.
+  Page behaviour was checked manually in a browser against `python -m src.web --report …` for
+  empty, malformed, unknown-topology and demo-fixture reports. The Python tests do not execute
+  the page's JavaScript; they assert on the served script.
+- **Schema gap (documented, not resolved — team decision):** `docs/fixtures/report-fixture-demo.json`
+  findings use `id` / `package` / `severity` (plus `severity_score`, `advisory_ids`, `risk_level`,
+  `recommendation`, `source_file`) and carry **no `risk` block**. `dashboard.html` and
+  `src/web/osv_normalizer.py` use `vulnerability_id` / `package_name` / `severity_score` and emit
+  `risk: {"status": "unavailable", "score": null}`. Served as-is, the fixture renders every finding
+  header as `undefined@<version>` and the deterministic explanation as "advisory unknown".
+  The fixture also contains repeated rows (e.g. each `pyyaml 5.1` advisory appears twice, once per
+  scanned manifest). Options: regenerate the fixture via `python -m src.web.osv_normalizer`, or add
+  a key mapping in the server/page. `test_demo_fixture_schema_gap_is_still_present` pins the
+  current state and should be replaced by a positive rendering test once resolved.
+- **Not covered:** the 7 skipped tests in `tests/test_e2e_risk.py` (still need
+  `examples/fixtures/sample_risk_report.json`, `load_known_topo_json()`, `known_topology.json`);
+  Flask/D3 (T-DE-04) remains deferred.
+
+## W10→W11 rollover (2026-11-17)
+
+- **Merged to `main` (PRs #9–#15):** go.mod parser (`b899ce8`, PR #10 — parser now at **3/4**: requirements.txt, pyproject.toml, go.mod; `package.json` still unmerged); Mode B serializer (`3b7de56`, PR #10); dashboard validation (PR #12, `d0d2d80` — 20 tests, `dashboard.html` hardened); demo docs (PRs #13/#14 — `docs/demo-validation/demo-script.md` draft + `dec-8-rehearsal.md`); full merge of `feat/inventory-report` into `main` (PR #15, `74deb27`).
+- **Task register updated (TASKS.md):** T-DE-01 → 3/4 formats; T-DE-03 Mode B implemented (end-to-end demo pending W11); T-DE-02 → Done (end-to-end CVE→systemic-risk demo completed in W11, 2026-11-27, owner Vale — see "W11 live topology-to-risk integration").
+- **W11 handoffs published** (`docs/weekly-handoffs/W11-{Nick,Vale,Christian,Aliyan}.md`), replacing the W10 four per the AGENTS.md handoff-discipline rule (exactly four current-week files; old handoffs are not archived in the repo).
+- **Open decisions due 2026-11-17 (owner: Vale):** controlled-project choice; known-topology source (`deps.dev` is not authoritative — enrichment/cross-check only) — to be recorded in `docs/REVIEW-DECISIONS.md`.
+- **Still blocked:** the 7 skipped tests in `tests/test_e2e_risk.py` (`examples/fixtures/sample_risk_report.json`, `load_known_topo_json()`, `examples/fixtures/known_topology.json` missing on `main`). Skips are not passes.
+- **Fixture schema gap (Christian, W10):** documented in the W10 dashboard-validation section above — unresolved, team decision.
+
+## W11 live topology-to-risk integration (2026-11-27, Vale)
+
+**Goal:** demonstrate the W11 deliverable — real scanner data flowing through the graph
+into the risk scores on a real project.
+
+**Flow (every step verified in this run, `feat/inventory-report` working tree):**
+
+1. **Controlled project:** `examples/controlled-project/` — `pyproject.toml` pins
+   `PyYAML==5.1`, `requests==2.28.0`, `urllib3==1.21.1` (each with known CVEs).
+   `uv lock` resolves 7 packages → `uv.lock`. The same lockfile feeds both the graph
+   and the scan, so graph and scan share identical resolved versions.
+2. **Real scan:** `osv-scanner scan uv.lock --format json` → exit 1 (findings present),
+   18 findings across the 3 vulnerable packages (with CVE/GHSA aliases); the clean
+   packages (certifi, charset-normalizer, idna) produce no findings.
+3. **Graph:** `parse_uv_lock()` → 7 nodes / 7 edges, `edge_availability="known"`,
+   provenance from the lockfile; edges directed dependency → dependent.
+4. **Findings attachment:** `attach_findings()` maps each scanner finding to the exact
+   (package, version) node; unknown severities are not attached; packages not in the
+   graph are skipped. `FindingsSeverityClient` serves the attached severities in-memory
+   (no network) and is always cleared after scoring.
+5. **Scores:** PHEI (topology-only) = 6.0; systemic risk (severity-aware) = 2.264.
+   Both available; the legacy `risk` field carries the systemic score. Neither score is
+   fabricated when topology or severity input is missing (requirements-only graph →
+   both `unavailable`, covered by `tests/test_topology_report.py`).
+6. **Report + dashboard:** `python -m src.pipeline --lock uv.lock --osv osvscan.json
+   --report report.json` → `examples/controlled-project/report.json` (additive: base
+   report fields preserved, findings authoritative). `python -m src.web --report
+   report.json --port 8000` → dashboard renders findings (18), topology (7 nodes /
+   7 edges + edge list), PHEI 6.00 and Systemic risk 2.26 — verified in a real browser.
+
+**Tests:** 47 T-DE-02 unit tests pass (`tests/test_lockfile_parser.py`,
+`tests/test_topology_report.py`, `tests/test_pipeline.py`); full suite 299 passed,
+7 skipped, 29 subtests; `tests/test_nvd_integration.py` 11 passed (previously failing
+suite now passing — no regressions from this integration).
+
+**Files:** `src/parser/lockfile.py`, `src/engine/findings_client.py`, `src/pipeline.py`,
+`src/reporter/topology_report.py` (new); `src/web/dashboard.html` (extended: PHEI and
+Systemic risk as separate summary cards + topology block); `examples/controlled-project/`
+(pyproject.toml, uv.lock, osvscan.json, report.json — untracked, not committed).
+
+## W11 Demo Validation Run (2026-11-27, Vale)
+
+Reconciled the December demo documentation (`docs/demo-validation/demo-script.md`, `docs/demo-validation/dec-8-rehearsal.md`) with a fresh verified run of the controlled project (`examples/controlled-project/`, real `uv.lock` + real OSV scan — not a synthetic fixture).
+
+**Commands and results:**
+
+- `osv-scanner scan uv.lock --format json > osvscan.json` → exit 1 (findings present); 7 packages scanned; 18 findings.
+- `.venv/bin/python -m src.pipeline --lock uv.lock --osv osvscan.json --report report.json` (from `examples/controlled-project/`) → known topology, 7 nodes / 7 edges, 18 findings, 8 high/critical, PHEI 6.000 (topology-only), systemic risk 2.264 (severity-aware).
+- `.venv/bin/python -m src.web --report examples/controlled-project/report.json --port 8765` → served; verified in a real browser; server stopped after the run.
+- `.venv/bin/python -m pytest tests/test_dashboard.py -q` → 20 passed.
+- `.venv/bin/python -m pytest tests/ -q` → 322 passed, 7 skipped, 29 subtests passed (the 7 skips are pre-existing in `tests/test_e2e_risk.py`, missing fixture/loader; includes 24 `tests/test_remediation.py` tests).
+
+**Browser-verified:** findings / topology / risk cards rendered; search `pyyaml` → 3/18; severity ≥ 7.0 → 8/18; ≥ 9.0 → 4/18; 18 deterministic explanations rendered (`--model OFF` default — the server injects grounded deterministic text at serve time; subtitle "no LLM supplied"; footer "Source: 0 model, 18 deterministic").
+
+**Remediation workflow (verified 2026-11-27 on a sandbox copy of the controlled project, `/home/vale/.hermes/cache/scratch/recon-dg-demo-run`; the original controlled project was left unmodified):** `src/remediation.py` (new CLI module, 458 lines; `python -m src.remediation` with `propose` / `apply` / `verify` subcommands):
+
+```bash
+python -m src.remediation propose --manifest pyproject.toml --osv osvscan.json --lock uv.lock --out proposal.json
+# → Proposed: pyyaml 5.1 -> 5.4 (highest version the scanner marks as fixed);
+#   fixes 6 advisories; manifest diff shown before application
+echo 'APPROVED pyyaml==5.4' > approval.txt
+python -m src.remediation apply --proposal proposal.json --approval approval.txt
+# → without approval file: exit code 2, "approval required before applying the patch"
+# → with approval: manifest updated (PyYAML==5.1 -> PyYAML==5.4), lockfile backed up
+#   to uv.lock.orig, regenerated via uv lock
+python -m src.remediation verify --lock uv.lock --before-osv osvscan.json --report report.json
+# → real osv-scanner rescan of the regenerated lockfile; verification status: verified
+#   new=0, resolved=6 (PYSEC-2020-176, PYSEC-2020-96, PYSEC-2021-142,
+#   GHSA-3pqx-4fqf-j49f, GHSA-6757-jp84-gxfx, GHSA-8q59-q68h-6hv4),
+#   unchanged=30 (requests 2.28.0 / urllib3 1.21.1 remain flagged), regressed=0
+```
+
+Fixed versions are taken verbatim from the OSV scan's `affected[].ranges[].events`
+(extraction added to `src/web/osv_normalizer.py`, covered by new tests in
+`tests/test_osv_normalizer.py`). Resolution is claimed only when the rescan confirms it;
+an after scan that is missing or unusable reports `not_run` with no resolution claim.
+
+**Rehearsal checkpoints (10):** C01–C07 PASS; C08 PASS (re-verified 2026-11-29 — local model produces explanations with `OPENAI_MAX_TOKENS=1024`; `max_tokens=256` and `max_tokens=512` fall back to deterministic for this reasoning model; full run 17/18 model, 1 deterministic); C09 PASS (sandbox — bounded fix proposal shown, approval gate rejects without an explicit approval line, applies only with `APPROVED pyyaml==5.4`); C10 PASS (sandbox — rescan verified: new=0, resolved=6, unchanged=30, regressed=0). Pass rate 100% (10/10) — meets the 80% acceptance threshold; the live (non-sandbox) patch-and-rescan on the real controlled project is still pending the December 8 rehearsal, requiring explicit human approval in front of the audience.
+
+**Remaining blockers:**
+
+- Live patch-and-rescan on the real controlled project: pending — the full workflow is verified in the sandbox; the December demo applies the approved patch to the real project with explicit human approval (or presents the proposal plus the sandbox verification evidence).
+- `docs/fixtures/report-fixture-demo.json` still has the known schema mismatch (`id`/`package`/`severity` vs the dashboard's `vulnerability_id`/`package_name`/`severity_score`); not regenerated — open team decision.
 
 ## Critical dependency correction
 

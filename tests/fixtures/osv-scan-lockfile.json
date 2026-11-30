@@ -1,0 +1,33 @@
+{
+  "results": [
+    {
+      "source": { "path": "tests/fixtures/uv.lock", "type": "lockfile" },
+      "packages": [
+        {
+          "package": { "name": "alpha", "version": "1.0.0", "ecosystem": "PyPI" },
+          "vulnerabilities": [ { "id": "PYSEC-TEST-1" } ],
+          "groups": [
+            {
+              "ids": ["PYSEC-TEST-1"],
+              "aliases": ["CVE-1999-0001"],
+              "max_severity": "9.8",
+              "fixed_versions": ["1.1.0"]
+            }
+          ]
+        },
+        {
+          "package": { "name": "gamma", "version": "3.0.0", "ecosystem": "PyPI" },
+          "vulnerabilities": [ { "id": "PYSEC-TEST-2" } ],
+          "groups": [
+            {
+              "ids": ["PYSEC-TEST-2"],
+              "aliases": ["CVE-1999-0002"],
+              "max_severity": "4.0",
+              "fixed_versions": ["3.1.0"]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

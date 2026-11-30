@@ -57,14 +57,21 @@ class LocalModelConfig:
     if ``base_url`` is unset, no request is ever issued (immediate deterministic
     fallback).  ``api_key`` defaults to the ``OPENAI_API_KEY`` env var so that
     secrets live only in the environment.
+
+    ``model`` and ``max_tokens`` fall back to the ``OPENAI_MODEL`` and
+    ``OPENAI_MAX_TOKENS`` env vars when not supplied explicitly. This is how a
+    local OpenAI-compatible server (e.g. llama.cpp) is targeted: the model
+    name is the loaded GGUF path and ``max_tokens`` is raised so the model's
+    reasoning budget does not consume the whole response before any content
+    is emitted.
     """
 
     base_url: str = ""
     api_key: Optional[str] = None
-    model: str = "gpt-3.5-turbo"
+    model: Optional[str] = None
     temperature: float = 0.0
     top_p: float = 1.0
-    max_tokens: int = 256
+    max_tokens: Optional[int] = None
     timeout_s: float = 10.0
     # Hard cap on the number of requests this client will issue per invocation.
     max_calls: Optional[int] = None  # None -> one per finding
@@ -74,6 +81,10 @@ class LocalModelConfig:
             self.api_key = os.environ.get("OPENAI_API_KEY") or ""
         if not self.base_url:
             self.base_url = os.environ.get("OPENAI_BASE_URL", "")
+        if self.model is None:
+            self.model = os.environ.get("OPENAI_MODEL") or "gpt-3.5-turbo"
+        if self.max_tokens is None:
+            self.max_tokens = int(os.environ.get("OPENAI_MAX_TOKENS") or "256")
         self.timeout_s = max(0.0, float(self.timeout_s))
         self.max_tokens = max(1, int(self.max_tokens))
 
@@ -299,10 +310,11 @@ class OpenAILocalClient:
             {"role": "user", "content": _finding_prompt(f, item)},
         ]
         payload = _chat_completions_request(
-            base_url=cfg.base_url, api_key=cfg.api_key, model=cfg.model,
+            base_url=cfg.base_url, api_key=cfg.api_key,
+            model=cast(str, cfg.model),
             messages=messages,
             temperature=cfg.temperature, top_p=cfg.top_p,
-            max_tokens=cfg.max_tokens, timeout_s=cfg.timeout_s,
+            max_tokens=cast(int, cfg.max_tokens), timeout_s=cfg.timeout_s,
             transport=self._transport,
         )
         return _extract_completion(payload)
