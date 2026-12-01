@@ -531,9 +531,10 @@ def test_real_fixture_report_served_in_insertion_order() -> None:
         [(x["id"], x["package"], x["version"]) for x in fixture["findings"]]
     assert out["findings"] == fixture["findings"]  # explanation layer is additive
     assert len(out["ai_explanations"]) == len(fixture["findings"])
-    # The page iterates report.findings in place and never re-orders it.
+    # The page iterates report.findings in place, renders every finding
+    # (grouped by severity, no sort, no per-group cap).
     script = _dashboard_script()
-    assert "(report.findings||[]).forEach(" in script
+    assert "const all=report.findings||[];" in script
     assert ".sort(" not in script
 
 

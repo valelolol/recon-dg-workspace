@@ -50,6 +50,7 @@ from typing import Any, Optional, Union
 
 from src.agent.agent import Agent, build_remediation_plan, verify_remediation
 from src.agent.normalizer import normalize_scan, ScanResult
+from src.explanation import add_explanations
 from src.remediation import (
     RemediationError,
     apply_manifest_pin,
@@ -102,13 +103,19 @@ class Workshop:
     working copy is what remediation edits and verifies.
     """
 
-    def __init__(self, workdir: Optional[str] = None) -> None:
+    def __init__(self, workdir: Optional[str] = None,
+                 use_model: bool = False) -> None:
         self.workdir = workdir or tempfile.mkdtemp(prefix="recon-dg-workshop-")
         # Working-copy file paths (None until uploaded).
         self.lockfile: Optional[str] = None
         self.manifest: Optional[str] = None
         self.lockfile_name: str = ""
         self.manifest_name: str = ""
+        # Optional local-model explanation backend (mirrors the server's
+        # --model ON flag). Only used to add the additive ai_explanations
+        # layer; the agent loop itself always runs the grounded deterministic
+        # policy. Defaults to False (deterministic, no network I/O).
+        self.use_model: bool = bool(use_model)
         # Session state (None until the corresponding step has run).
         self.baseline_osv: Optional[dict] = None
         self.scan_result: Optional[ScanResult] = None
@@ -201,6 +208,9 @@ class Workshop:
         # scan share the lockfile's resolved versions).
         self.report = build_report(
             self.lockfile, osv_json, tool="uv", osv_path=self.lockfile)
+        # Add the additive explanation layer (model or deterministic). Never
+        # touches findings / remediation / verification / PHEI.
+        add_explanations(self.report, use_model=self.use_model)
         self.scan_result = normalize_scan(osv_json)
         self.progress = "scan complete"
         return self.report
@@ -416,6 +426,9 @@ class Workshop:
         self.report = build_report(
             self.lockfile, osv_after, tool="uv", osv_path=self.lockfile,
             before_osv_json=self.baseline_osv)
+        # Re-add the additive explanation layer to the verified report (model
+        # or deterministic), matching the baseline scan report.
+        add_explanations(self.report, use_model=self.use_model)
         self.scan_result = normalize_scan(osv_after)
         self.progress = "verification complete"
         return self.report

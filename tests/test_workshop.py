@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
+import src.web.server
 from src.web.workshop import Workshop, WorkshopError, WorkshopStateError
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -657,6 +658,47 @@ class WorkshopBatchApplyTests(unittest.TestCase):
             self.w.apply(["alpha", "beta"], None, None)
 
 
+class WorkshopCliStartupTests(unittest.TestCase):
+    """CLI startup modes: the workshop session is attached by default
+    (the dashboard starts blank until the first scan); ``--read-only`` serves
+    the static report only; ``--workshop`` and ``--read-only`` are mutually
+    exclusive. ``--model`` stays OFF by default (deterministic)."""
+
+    def _run_main(self, argv):
+        with mock.patch("src.web.server.Workshop") as workshop_cls, \
+             mock.patch("src.web.server._build_server") as build:
+            build.return_value = mock.Mock(
+                serve_forever=mock.Mock(), server_close=mock.Mock())
+            rc = src.web.server.main(["--report", "/dev/null"] + argv)
+        return rc, workshop_cls, build
+
+    def test_default_attaches_workshop_deterministic(self):
+        rc, workshop_cls, build = self._run_main([])
+        self.assertEqual(rc, 0)
+        self.assertTrue(workshop_cls.called,
+                        "the workshop session must be attached by default")
+        self.assertEqual(workshop_cls.call_args.kwargs["use_model"], False)
+        self.assertIsNotNone(build.call_args.kwargs["workshop"])
+
+    def test_read_only_serves_static_report_only(self):
+        rc, workshop_cls, build = self._run_main(["--read-only"])
+        self.assertEqual(rc, 0)
+        self.assertFalse(workshop_cls.called,
+                         "--read-only must not attach a workshop session")
+        self.assertIsNone(build.call_args.kwargs["workshop"])
+
+    def test_explicit_workshop_flag(self):
+        rc, workshop_cls, build = self._run_main(["--workshop"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(workshop_cls.called)
+        self.assertIsNotNone(build.call_args.kwargs["workshop"])
+
+    def test_workshop_and_read_only_are_mutually_exclusive(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._run_main(["--workshop", "--read-only"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
 class WorkshopHttpEndToEndTests(unittest.TestCase):
     """Full workflow through the real HTTP server (upload -> scan ->
     propose -> apply -> verify), with the OSV scanner and ``uv lock`` mocked.
@@ -852,6 +894,156 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
         self.assertIn("alpha==1.1.0", manifest_text)
         self.assertIn("beta==2.1.0", manifest_text)
 
+    def test_snapshot_tracks_session_state(self):
+        # Fresh session: nothing uploaded, nothing scanned.
+        status, body = self._request("POST", "/snapshot")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["has_lockfile"])
+        self.assertFalse(body["has_manifest"])
+        self.assertFalse(body["has_scan"])
+        self.assertFalse(body["has_agent"])
+        # After upload.
+        self._request("POST", "/upload", {
+            "lockfile_name": "uv.lock",
+            "lockfile_b64": b64(LOCKFILE_TEXT),
+            "manifest_name": "pyproject.toml",
+            "manifest_b64": b64(MANIFEST_TEXT),
+        })
+        status, body = self._request("POST", "/snapshot")
+        self.assertTrue(body["has_lockfile"])
+        self.assertTrue(body["has_manifest"])
+        self.assertFalse(body["has_scan"])
+        # After scan.
+        with mock.patch("src.pipeline.run_osv_scanner", return_value=OSV_JSON):
+            self._request("POST", "/scan")
+        status, body = self._request("POST", "/snapshot")
+        self.assertTrue(body["has_scan"])
+        self.assertFalse(body["has_agent"])
+        # After analyze.
+        self._request("POST", "/analyze")
+        status, body = self._request("POST", "/snapshot")
+        self.assertTrue(body["has_agent"])
+
+    def test_analyze_through_http(self):
+        self._request("POST", "/upload", {
+            "lockfile_name": "uv.lock",
+            "lockfile_b64": b64(LOCKFILE_TEXT),
+        })
+        with mock.patch("src.pipeline.run_osv_scanner", return_value=OSV_JSON):
+            self._request("POST", "/scan")
+        # The agent runs on the live scan (deterministic; no LLM).
+        status, body = self._request("POST", "/analyze")
+        self.assertEqual(status, 200)
+        self.assertIn("narrative", body)
+        self.assertEqual(body["used_llm"], False)
+        self.assertGreater(body["turns_used"], 0)
+        self.assertLessEqual(body["turns_used"], body["max_turns"])
+
+    def test_reset_returns_to_blank(self):
+        self._request("POST", "/upload", {
+            "lockfile_name": "uv.lock",
+            "lockfile_b64": b64(LOCKFILE_TEXT),
+            "manifest_name": "pyproject.toml",
+            "manifest_b64": b64(MANIFEST_TEXT),
+        })
+        with mock.patch("src.pipeline.run_osv_scanner", return_value=OSV_JSON):
+            self._request("POST", "/scan")
+        status, body = self._request("GET", "/report.json")
+        self.assertEqual(status, 200)
+        self.assertIn("findings", body)
+        # Reset: back to blank — the session report is empty again.
+        status, body = self._request("POST", "/reset")
+        self.assertEqual(status, 200)
+        status, body = self._request("GET", "/report.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {})
+        status, body = self._request("POST", "/snapshot")
+        self.assertFalse(body["has_lockfile"])
+        self.assertFalse(body["has_manifest"])
+        self.assertFalse(body["has_scan"])
+        self.assertFalse(body["has_agent"])
+        # Scanning after reset fails with a clear state error (400), not 500.
+        try:
+            self._request("POST", "/scan")
+            self.fail("expected 400 for scan after reset")
+        except urllib.error.HTTPError as e:
+            self.assertEqual(e.code, 400)
+
+
+class WorkshopModelConfigTests(unittest.TestCase):
+    """The /model endpoint exposes the model-endpoint configuration as booleans
+    only (the endpoint URL and API key are never echoed to the client), and
+    ``model_active`` is true only when ``--model ON`` and both
+    ``OPENAI_BASE_URL`` and ``OPENAI_API_KEY`` are configured."""
+
+    def _serve_with_env(self, use_model, env):
+        from src.web.server import _build_server
+        with mock.patch.dict(os.environ, env, clear=False):
+            server = _build_server("127.0.0.1", 0,
+                                   os.path.join(REPO_ROOT, "report.json"),
+                                   use_model=use_model, workshop=Workshop())
+        loop = threading.Thread(target=server.serve_forever, daemon=True)
+        loop.start()
+        return server, loop
+
+    def _get_json(self, server, path):
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d%s" % (server.server_port, path),
+                timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def _stop(self, server, loop):
+        server.shutdown()
+        loop.join(timeout=5)
+        server.server_close()
+
+    def test_model_endpoint_reports_booleans_only(self):
+        server, loop = self._serve_with_env(False, {})
+        try:
+            status, body = self._get_json(server, "/model")
+            self.assertEqual(status, 200)
+            self.assertFalse(body["use_model"])
+            self.assertFalse(body["base_url_set"])
+            self.assertFalse(body["api_key_set"])
+            self.assertFalse(body["model_active"])
+        finally:
+            self._stop(server, loop)
+
+    def test_model_active_requires_flag_and_credentials(self):
+        secret = "***"
+        endpoint = "http://127.0.0.1:9999"
+        # Flag ON but no credentials -> not active.
+        server, loop = self._serve_with_env(True, {})
+        try:
+            status, body = self._get_json(server, "/model")
+            self.assertTrue(body["use_model"])
+            self.assertFalse(body["base_url_set"])
+            self.assertFalse(body["api_key_set"])
+            self.assertFalse(body["model_active"])
+        finally:
+            self._stop(server, loop)
+        # Credentials but flag OFF -> not active.
+        server, loop = self._serve_with_env(
+            False, {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": secret})
+        try:
+            status, body = self._get_json(server, "/model")
+            self.assertFalse(body["model_active"])
+        finally:
+            self._stop(server, loop)
+        # Flag ON + credentials -> active, and the response never echoes them.
+        server, loop = self._serve_with_env(
+            True, {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": secret})
+        try:
+            status, body = self._get_json(server, "/model")
+            self.assertTrue(body["model_active"])
+            self.assertTrue(body["base_url_set"])
+            self.assertTrue(body["api_key_set"])
+            text = json.dumps(body)
+            self.assertNotIn(secret, text)
+            self.assertNotIn(endpoint, text)
+        finally:
+            self._stop(server, loop)
+
 
 class DashboardHtmlTests(unittest.TestCase):
     @classmethod
@@ -881,6 +1073,45 @@ class DashboardHtmlTests(unittest.TestCase):
     def test_severity_colors_present(self):
         for kind in ("high", "medium", "low", "unknown", "clean"):
             self.assertIn("sev-%s" % kind, self.html)
+
+    def test_findings_grouped_by_severity_and_all_rendered(self):
+        # Grouped by plain-language severity label, in a fixed order.
+        self.assertIn("const order=['critical','high','medium','low','unknown']",
+                      self.html)
+        self.assertIn("finding-group", self.html)
+        # Every finding is rendered — no per-group cap, no "View all".
+        self.assertIn("items.forEach(({f, idx})=>{", self.html)
+        self.assertIn("group.appendChild(renderFindingCard(f, idx));", self.html)
+        self.assertNotIn("View all", self.html)
+        self.assertNotIn("VIEW_LIMIT", self.html)
+
+    def test_expand_collapse_toggles_update_their_labels(self):
+        self.assertIn("c.classList.toggle('open')", self.html)
+        self.assertIn("toggle.textContent=c.classList.contains('open')?"
+                      "'hide details':'show details'", self.html)
+        self.assertIn("toggle.textContent=c.classList.contains('open')?"
+                      "'hide evidence':'show evidence'", self.html)
+
+    def test_blank_state_rendered_without_wiping_session(self):
+        # A blank (pre-scan / reset) report renders the empty state while
+        # keeping the session controls (no full-app wipe).
+        self.assertIn("if(!report || !Object.keys(report).length){", self.html)
+        self.assertIn("No scan yet — upload a lockfile and run a scan to begin.",
+                      self.html)
+        self.assertIn("No findings yet. Upload a lockfile, then run a scan "
+                      "to populate this section.", self.html)
+        # The session controls must survive render() on the blank path.
+        self.assertIn("renderSession();", self.html)
+
+    def test_model_config_visible_in_agent_section(self):
+        # The agent section shows the model-endpoint configuration state
+        # (including a missing endpoint/key) instead of silently doing
+        # nothing.
+        self.assertIn("fetch('/model')", self.html)
+        self.assertIn("function modelNoteText()", self.html)
+        self.assertIn("OPENAI_BASE_URL", self.html)
+        self.assertIn("OPENAI_API_KEY", self.html)
+        self.assertIn("--model ON", self.html)
 
 
 if __name__ == "__main__":

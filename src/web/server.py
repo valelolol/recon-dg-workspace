@@ -42,9 +42,13 @@ POST API that runs the interactive demo flow on the server side:
 
 Run:
     python -m src.web [--report FILE] [--port N] [--host HOST] [--model ON/OFF]
+        [--workshop] [--read-only]
   where ``--model OFF`` (default) forces grounded deterministic text and
   ``--model ON`` enables the optional local-model explanation backend
-  (falls back to deterministic per finding).
+  (falls back to deterministic per finding).  By default the interactive
+  workshop session is attached (upload/scan/agent/remediation); ``--workshop``
+  makes that explicit and ``--read-only`` serves the static report only.
+  The workshop mode starts blank (no report.json data) until the first scan.
 """
 
 from __future__ import annotations
@@ -122,6 +126,10 @@ class _ReportHandler(BaseHTTPRequestHandler):
     dashboard_bytes: bytes = b"<!doctype html><title>loading</title>"
     report_path: str = ""
     workshop: Optional["Workshop"] = None
+    model_config: Dict[str, Any] = {
+        "use_model": False, "base_url_set": False, "api_key_set": False,
+        "model_active": False,
+    }
 
     # Class attributes are set in _build_server before the server starts, so
     # every request reads the same immutable snapshot.
@@ -153,6 +161,11 @@ class _ReportHandler(BaseHTTPRequestHandler):
                 self._send(200, "application/json; charset=utf-8", self.report_bytes)
         elif path == "/progress" and self.workshop is not None:
             self._send_json(200, {"progress": self.workshop.progress})
+        elif path == "/model":
+            # Model endpoint status (booleans only; the base URL and API key are
+            # never echoed to the client). Served in both read-only and workshop
+            # mode so the dashboard can surface the configuration state.
+            self._send_json(200, self.model_config)
         else:
             self._send(404, "text/plain; charset=utf-8", b"Not Found")
 
@@ -226,10 +239,22 @@ def _build_server(host: str, port: int, report_path: str, use_model: bool,
     report_bytes = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8")
     with open(_resolve_dashboard_path(), "rb") as f:
         dashboard_bytes = f.read()
+    # Model endpoint status (booleans only — the base URL and API key are never
+    # echoed to the client). "model_active" is the condition under which the
+    # explanation layer actually uses the local model: the --model ON flag AND
+    # both credentials present.
+    base_url_set = bool(os.environ.get("OPENAI_BASE_URL"))
+    api_key_set = bool(os.environ.get("OPENAI_API_KEY"))
     _ReportHandler.report_bytes = report_bytes
     _ReportHandler.dashboard_bytes = dashboard_bytes
     _ReportHandler.report_path = report_path
     _ReportHandler.workshop = workshop
+    _ReportHandler.model_config = {
+        "use_model": use_model,
+        "base_url_set": base_url_set,
+        "api_key_set": api_key_set,
+        "model_active": use_model and base_url_set and api_key_set,
+    }
     return ThreadingHTTPServer((host, port), _ReportHandler)
 
 
@@ -254,11 +279,18 @@ def main(argv: Optional[list] = None) -> int:
         help="Do not attach a workshop session (no upload/scan/agent/"
              "remediation POST endpoints). The server only serves the "
              "report file and its page.")
+    ap.add_argument("--workshop", action="store_true",
+        help="Attach the interactive workshop session (upload/scan/agent/"
+             "remediation POST endpoints). This is the default; use "
+             "--read-only to serve the static report only.")
     args = ap.parse_args(argv)
+
+    if args.workshop and args.read_only:
+        ap.error("--workshop and --read-only are mutually exclusive")
 
     report_path = _resolve_report_path(args.report)
     use_model = args.model.upper() == "ON"
-    workshop = None if args.read_only else Workshop()
+    workshop = None if args.read_only else Workshop(use_model=use_model)
     try:
         server = _build_server(args.host, args.port, report_path, use_model,
                                workshop=workshop)

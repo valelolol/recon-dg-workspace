@@ -236,11 +236,10 @@ function severityColor(label){
 let report=null;
 let searchTerm = "";
 let severityFilter = "all";
-let showAll = false;
-const VIEW_LIMIT = 5;
 let session = null;          // POST /snapshot response
 let agentReport = null;
 let applied = {};            // package -> {applied, target, diff, status}
+let modelConfig = null;      // GET /model response (booleans only)
 
 document.getElementById("severity-filter")
   .addEventListener("change", function () {
@@ -271,11 +270,30 @@ document.getElementById("tabs").addEventListener("click", function (e) {
 
 function render(){
   const app=document.getElementById('app');
-  if(!report){app.innerHTML='';return;}
+  const summary=document.getElementById('summary');
+  const topo=document.getElementById('risk-topology');
+  const fsec=document.getElementById('findings');
+  const sub=document.getElementById('subtitle');
+  // Blank state (no scan yet, or report cleared by Reset): keep the static
+  // session UI intact and show a clean "nothing scanned yet" state in the
+  // dynamic areas. Do NOT wipe the whole app (that would destroy the session
+  // controls on Reset).
+  if(!report || !Object.keys(report).length){
+    sub.textContent='No scan yet — upload a lockfile and run a scan to begin.';
+    summary.innerHTML='';
+    topo.innerHTML='';
+    fsec.innerHTML='';
+    fsec.appendChild(textEl('h2',null,'Findings (0)'));
+    fsec.appendChild(textEl('p',['class','note'],'No findings yet. Upload a lockfile, then run a scan to populate this section.'));
+    renderRemediation();
+    renderVerification();
+    renderAgent();
+    renderSession();
+    return;
+  }
   if(!Array.isArray(report.findings)) report.findings=[];
   const src=report.source_path||'';
   const mode=report.scan_mode||'';
-  const sub=document.getElementById('subtitle');
   // Turn counts live on the agent report, not the scan report; when the report
   // carries no turn data, show nothing rather than a fabricated "0/0".
   const turns=report.turns_used!=null
@@ -327,13 +345,13 @@ function render(){
   // Topology + risk (compact, in left column)
   const top=document.getElementById('risk-topology'); top.innerHTML='';
   top.appendChild(textEl('h2',null,'Risk & topology'));
-  const topo=report.topology||{};
-  if(topo.status==='known'){
+  const topoData=report.topology||{};
+  if(topoData.status==='known'){
     const stats=el('div',['class','note']);
-    stats.textContent='known topology: '+topo.node_count+' nodes, '+topo.edge_count+' edges';
+    stats.textContent='known topology: '+topoData.node_count+' nodes, '+topoData.edge_count+' edges';
     top.appendChild(stats);
     const edges=el('div',['class','chips']);
-    (topo.edges||[]).forEach(e=>{
+    (topoData.edges||[]).forEach(e=>{
       const s=Array.isArray(e.source)?e.source.join('@'):e.source;
       const t=Array.isArray(e.target)?e.target.join('@'):e.target;
       edges.appendChild(textEl('span',['class','chip edge'],s+' -> '+t));
@@ -354,35 +372,71 @@ function render(){
   }
   top.appendChild(tnote);
 
-  // Findings (compact list with "View all")
-  const fsec=document.getElementById('findings'); fsec.innerHTML='';
-  const findingsHeading=textEl('h2',null,'Findings ('+(report.findings_count||0)+')');
+  // Findings (grouped by severity; every finding is rendered)
+  const findingsHeading=textEl('h2',null,'Findings ('+(report.findings||[]).length+')');
   fsec.appendChild(findingsHeading);
-  let visibleFindings=0;
-  let totalVisible=0;
-  (report.findings||[]).forEach((f,idx)=>{
+  renderFindings();
 
-  const packageName = String(f.package_name || "").toLowerCase();
-
-  if (!packageName.includes(searchTerm)) {
-    return;
-  }
-  const score = f.severity_score;
-
-if (severityFilter === "unknown") {
-  if (score !== null && score !== undefined) {
-    return;
-  }
-} else if (severityFilter !== "all") {
-  if (score === null || score === undefined ||
-      !Number.isFinite(Number(score)) ||
-      Number(score) < Number(severityFilter)) {
-    return;
-  }
+  renderRemediation();
+  renderVerification();
+  renderAgent();
+  renderSession();
 }
-  totalVisible++;
-  if(!showAll && visibleFindings>=VIEW_LIMIT) return;
+function riskScoreMsg(risk){
+  return risk.score!=null? (' (score '+risk.score+')'):'';
+}
 
+// Grouped, complete findings list. Every finding is rendered (no per-group cap);
+// the search and severity filters only narrow what is shown. Findings are
+// grouped by plain-language severity label (critical/high/medium/low/unknown).
+function renderFindings(){
+  const fsec=document.getElementById('findings');
+  fsec.innerHTML='';
+  const all=report.findings||[];
+  const filtered=all.filter(f=>{
+    const packageName=String(f.package_name||'').toLowerCase();
+    if(searchTerm && !packageName.includes(searchTerm)) return false;
+    const score=f.severity_score;
+    if(severityFilter==='unknown'){
+      if(score!==null && score!==undefined) return false;
+    } else if(severityFilter!=='all'){
+      if(score===null || score===undefined ||
+         !Number.isFinite(Number(score)) || Number(score)<Number(severityFilter)) return false;
+    }
+    return true;
+  });
+  const order=['critical','high','medium','low','unknown'];
+  const groups={};
+  filtered.forEach((f,idx)=>{
+    const label=severityLabel(f.severity_score);
+    (groups[label]=groups[label]||[]).push({f: f, idx: idx});
+  });
+  if(filtered.length===0){
+    fsec.appendChild(textEl('p',['class','note'],
+      (searchTerm || severityFilter!=='all')
+        ? 'No findings match the current search/filter.'
+        : 'No findings in this report.'));
+    return;
+  }
+  order.forEach(label=>{
+    const items=groups[label];
+    if(!items || !items.length) return;
+    const group=el('div',['class','finding-group']);
+    const header=el('div',['class','finding-group-head']);
+    header.appendChild(badge(label));
+    header.appendChild(textEl('span',['class','note'],'('+(items.length)+')'));
+    group.appendChild(header);
+    items.forEach(({f, idx})=>{
+      group.appendChild(renderFindingCard(f, idx));
+    });
+    fsec.appendChild(group);
+  });
+}
+
+// One finding card: package/version, meta, severity badge, CVSS/vector, and an
+// expandable detail section (fixed versions + explanation) with a toggle that
+// updates its own label on every click.
+function renderFindingCard(f, idx){
   const c=el('div',['class','finding']);
   c.appendChild(textEl('div',['class','pkg'],
     f.package_name+'@'+f.version));
@@ -421,33 +475,13 @@ if (severityFilter === "unknown") {
   box.appendChild(t);
   detail.appendChild(box);
   c.appendChild(detail);
-  const toggle=el('button',['class','toggle'],f.severity_score==null?'show details':'hide details');
-  toggle.addEventListener('click',()=>{ c.classList.toggle('open'); });
-  c.appendChild(toggle);
-  fsec.appendChild(c);
-  visibleFindings++;
+  const toggle=el('button',['class','toggle'],'show details');
+  toggle.addEventListener('click',()=>{
+    c.classList.toggle('open');
+    toggle.textContent=c.classList.contains('open')?'hide details':'show details';
   });
-  findingsHeading.textContent='Findings ('+visibleFindings+' of '+(report.findings||[]).length+')';
-  const viewAll=el('button',['class','act'],'');
-  if(totalVisible>visibleFindings){
-    viewAll.textContent='View all ('+totalVisible+')';
-    viewAll.disabled=false;
-    viewAll.addEventListener('click',()=>{ showAll=true; render(); });
-    fsec.appendChild(viewAll);
-  } else {
-    fsec.appendChild(textEl('button',['class','act disabled'],'View all'));
-  }
-  if(!(report.findings||[]).length){
-    fsec.appendChild(textEl('p',['class','note'],'No findings in this report.'));
-  }
-
-  renderRemediation();
-  renderVerification();
-  renderAgent();
-  renderSession();
-}
-function riskScoreMsg(risk){
-  return risk.score!=null? (' (score '+risk.score+')'):'';
+  c.appendChild(toggle);
+  return c;
 }
 
 function renderRemediation(){
@@ -489,7 +523,10 @@ function renderRemediation(){
       });
       c.appendChild(detail);
       const toggle=el('button',['class','toggle'],'show evidence');
-      toggle.addEventListener('click',()=>{ c.classList.toggle('open'); });
+      toggle.addEventListener('click',()=>{
+        c.classList.toggle('open');
+        toggle.textContent=c.classList.contains('open')?'hide evidence':'show evidence';
+      });
       c.appendChild(toggle);
     }
     // Interactive remediation (session mode only)
@@ -670,9 +707,25 @@ function renderVerification(){
   }
 }
 
+// Local model endpoint status (from /model; booleans only — the endpoint URL
+// and API key are never rendered). Makes missing configuration visible
+// instead of silently falling back to deterministic text.
+function modelNoteText(){
+  if(!modelConfig) return null;
+  if(modelConfig.model_active){
+    return 'local model active (OpenAI-compatible endpoint configured); explanations may be supplied by the model, with a deterministic fallback per finding.';
+  }
+  if(modelConfig.use_model){
+    return 'local model requested but not configured: set OPENAI_BASE_URL (e.g. http://127.0.0.1:8080 for a local llama.cpp server) and OPENAI_API_KEY, then restart with --model ON. Explanations use the deterministic fallback.';
+  }
+  return 'no local model (deterministic, scanner-grounded explanations). To connect an OpenAI-compatible local model: set OPENAI_BASE_URL and OPENAI_API_KEY, then restart with --model ON.';
+}
+
 function renderAgent(){
   const panel=document.getElementById('agent-panel'); panel.innerHTML='';
   panel.appendChild(textEl('h2',null,'Agent'));
+  const modelNote=modelNoteText();
+  if(modelNote) panel.appendChild(textEl('div',['class','note'],modelNote));
   if(agentReport){
     const ar=agentReport;
     panel.appendChild(textEl('div',['class','narrative'],ar.narrative||'(no narrative)'));
@@ -840,6 +893,14 @@ fetch('/report.json',{headers:{'Accept':'application/json'}})
 fetch('/snapshot',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
   .then(r=>r.json()).then(j=>{session=j; render();})
   .catch(()=>{ /* read-only server: no session */ });
+
+// Load model endpoint status so the Agent section can make the configuration
+// state (including a missing endpoint/key) visible instead of silently falling
+// back to deterministic text.
+fetch('/model')
+  .then(r=>{if(!r.ok)throw new Error('status '+r.status);return r.json();})
+  .then(j=>{modelConfig=j; renderAgent();})
+  .catch(()=>{ /* no /model endpoint: keep the deterministic note */ });
 </script>
 </body>
 </html>
