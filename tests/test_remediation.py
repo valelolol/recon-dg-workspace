@@ -48,7 +48,8 @@ from src.agent.agent import (
     verify_remediation,
 )
 from src.agent.pipeline import investigate_from_json
-from src.agent.normalizer import normalize_scan, ScanResult
+from src.agent.normalizer import normalize_scan, ScanResult, Finding
+from src.models.dependency_graph import DependencyGraph
 
 FIXTURE_JSON = os.path.join(os.path.dirname(__file__), "data", "osv-scanner.json")
 
@@ -215,6 +216,108 @@ class TestBuildRemediationPlan(unittest.TestCase):
             self.assertTrue(i["installed_version"])
             self.assertIsInstance(i["aliases"], list)
             self.assertIsInstance(i["affected_range"], str)
+
+
+class TestBuildRemediationPlanPackages(unittest.TestCase):
+    """The ``packages`` field: a per-package summary whose target is the
+    smallest *stable* scanner-provided fixed version that addresses every
+    advisory for that package.  The target is derived only from the normalised
+    scanner evidence — git-SHAs are dropped, pre-release-only fixes are not
+    asserted as a target, and a specific target is never invented."""
+
+    def _scan_from_findings(self, findings) -> "ScanResult":
+        return ScanResult(DependencyGraph(), findings=list(findings))
+
+    def _finding(self, name, version, adv, fixed, **kw) -> "Finding":
+        return Finding(
+            package_id=name,
+            package_name=name,
+            version=version,
+            ecosystem="python",
+            vulnerability_id=adv,
+            fixed_versions=tuple(fixed),
+            **kw,
+        )
+
+    # --- fixture-driven ---------------------------------------------------
+    def test_packages_one_entry_per_package(self) -> None:
+        scan = normalize_scan(_load_osv())
+        plan = build_remediation_plan(scan)
+        names = [p["package_name"] for p in plan["packages"]]
+        self.assertEqual(sorted(names),
+                         ["PyYAML", "requests", "setuptools", "urllib3"])
+
+    def test_package_target_is_highest_clean_fixed_version(self) -> None:
+        scan = normalize_scan(_load_osv())
+        plan = build_remediation_plan(scan)
+        by_name = {p["package_name"]: p for p in plan["packages"]}
+        self.assertEqual(by_name["PyYAML"]["target_version"], "5.4.1")
+        self.assertEqual(by_name["requests"]["target_version"], "2.28.1")
+        self.assertEqual(by_name["urllib3"]["target_version"], "1.26.0")
+        self.assertEqual(by_name["setuptools"]["target_version"], "60.0.0")
+
+    def test_package_fixed_versions_deduped_and_clean(self) -> None:
+        scan = normalize_scan(_load_osv())
+        plan = build_remediation_plan(scan)
+        by_name = {p["package_name"]: p for p in plan["packages"]}
+        self.assertEqual(set(by_name["PyYAML"]["fixed_versions"]),
+                         {"5.2b1", "5.4.1"})
+        self.assertEqual(by_name["urllib3"]["fixed_versions"], ["1.26.0"])
+
+    def test_package_affected_count_and_has_fixed_flag(self) -> None:
+        scan = normalize_scan(_load_osv())
+        plan = build_remediation_plan(scan)
+        by_name = {p["package_name"]: p for p in plan["packages"]}
+        self.assertEqual(by_name["PyYAML"]["affected_count"], 2)
+        self.assertEqual(by_name["urllib3"]["affected_count"], 1)
+        for p in plan["packages"]:
+            self.assertTrue(p["has_fixed_version"])
+
+    def test_package_target_action_names_both_versions(self) -> None:
+        scan = normalize_scan(_load_osv())
+        plan = build_remediation_plan(scan)
+        by_name = {p["package_name"]: p for p in plan["packages"]}
+        action = by_name["urllib3"]["recommended_action"]
+        self.assertIn("1.21.1", action)
+        self.assertIn("1.26.0", action)
+
+    # --- edge cases (constructed Findings) --------------------------------
+    def test_target_none_when_no_fixed_versions(self) -> None:
+        scan = self._scan_from_findings(
+            [self._finding("urllib3", "1.21.1", "ADV-1", [])])
+        plan = build_remediation_plan(scan)
+        p = plan["packages"][0]
+        self.assertIsNone(p["target_version"])
+        self.assertFalse(p["has_fixed_version"])
+        self.assertEqual(p["fixed_versions"], [])
+        self.assertNotIn("at least", p["recommended_action"])
+
+    def test_target_none_when_only_prerelease(self) -> None:
+        scan = self._scan_from_findings(
+            [self._finding("urllib3", "1.21.1", "ADV-1", ["1.26.0b1"])])
+        plan = build_remediation_plan(scan)
+        p = plan["packages"][0]
+        self.assertIsNone(p["target_version"])
+        self.assertTrue(p["has_fixed_version"])
+        self.assertEqual(p["fixed_versions"], ["1.26.0b1"])
+        self.assertIn("stable", p["recommended_action"])
+
+    def test_git_sha_is_dropped_from_fixed_versions(self) -> None:
+        scan = self._scan_from_findings(
+            [self._finding("urllib3", "1.21.1", "ADV-1",
+                           ["1.26.0", "a" * 40])])
+        plan = build_remediation_plan(scan)
+        p = plan["packages"][0]
+        self.assertEqual(p["fixed_versions"], ["1.26.0"])
+        self.assertEqual(p["target_version"], "1.26.0")
+
+    def test_target_is_highest_stable_among_many(self) -> None:
+        scan = self._scan_from_findings(
+            [self._finding("urllib3", "1.21.1", "ADV-1",
+                           ["1.0.0", "2.0.0", "1.5.0"])])
+        plan = build_remediation_plan(scan)
+        p = plan["packages"][0]
+        self.assertEqual(p["target_version"], "2.0.0")
 
 
 class TestVerifyRemediation(unittest.TestCase):

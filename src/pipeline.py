@@ -36,14 +36,25 @@ from src.reporter.topology_report import build_topology_report
 from src.web.osv_normalizer import normalize
 
 
-def run_osv_scanner(lockfile: str, timeout_s: int = 180) -> dict:
-    """Run osv-scanner on the lockfile and return the parsed JSON.
+def run_osv_scanner(target: str, timeout_s: int = 180, source: bool = False) -> dict:
+    """Run osv-scanner and return the parsed JSON.
+
+    ``target`` is a lockfile path by default (``osv-scanner scan <lockfile>``).
+    When ``source`` is True, ``target`` is a project directory and the scan runs
+    in source mode (``osv-scanner scan source <dir>``), so a lockfile and an
+    optional manifest are scanned together. Source mode is the portable path:
+    some osv-scanner builds reject a bare lockfile path, while it always finds
+    the lockfile by its name regardless of the exact filename.
 
     A return code of 1 means "findings present" (not an error); 0 means clean.
     Any other code is treated as a failure.
     """
+    args = ["osv-scanner", "scan"]
+    if source:
+        args.append("source")
+    args += [target, "--format", "json"]
     proc = subprocess.run(
-        ["osv-scanner", "scan", lockfile, "--format", "json"],
+        args,
         capture_output=True, text=True, timeout=timeout_s,
     )
     if proc.returncode not in (0, 1):

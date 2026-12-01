@@ -362,6 +362,7 @@ Owner: Team. Depends: engine (T-DE-02) + reporter (T-DE-03).
 - [ ] Search bar (implemented — `package-search` input present in `dashboard.html`, merged via PR #7 `feat/aliyan-w8-dashboard-filters`; checkbox pending W11 end-to-end verification)
 - [x] W10 dashboard validation (Christian, 2026-11-12): `tests/test_dashboard.py` 13 → 20 tests covering empty, non-object, malformed, unknown-topology, real-fixture insertion order, fixture schema gap, and normalizer → dashboard contract. `dashboard.html` hardened: missing `findings` no longer crashes `render()`; `report.error` is shown; missing/scoreless risk is rendered as unavailable topology. Verification: `python -m pytest tests/test_dashboard.py -q` → 20 passed (Windows, Python 3.15, repo `.venv`). Fixture schema gap documented in `docs/STATUS.md` (not resolved).
 - [x] T-DE-02 dashboard extension (verified 2026-11-27): `dashboard.html` now renders PHEI (topology-only) and Systemic risk as **separate summary cards**, plus the topology block (node/edge counts + edge list) from the T-DE-02 report. Verified in a real browser against `examples/controlled-project/report.json`: findings (18), topology (7 nodes / 7 edges + edges), PHEI 6.00, Systemic risk 2.26 all render.
+- [x] Interactive demo session mode (Vale, 2026-11-30, uncommitted): `src/web/workshop.py` + `src/web/server.py` POST endpoints (`/upload`, `/scan`, `/analyze`, `/propose`, `/apply`, `/verify`, `/snapshot`, `/reset`) + `dashboard.html` upload/scan/agent/remediation UI; human-approval-gated apply over a temp working copy, verified live over HTTP (see "Complete Demo Flow"). `tests/test_workshop.py` (30 tests) pass; read-only mode preserved via `--read-only`.
 - [ ] Interactive graph visualization (deferred to W12)
 - [ ] Real-time risk score display with trend history (deferred)
 - [ ] Filter by ecosystem, severity threshold, node criticality (deferred)
@@ -411,6 +412,49 @@ was left unmodified. The rescan is the only source of resolution.
 **Key correction (2026-11-29):** the local model now requires `OPENAI_MAX_TOKENS=1024` for model output; the previously documented 512 now falls back to deterministic (the reasoning model consumes the token budget on `reasoning_content`). See `docs/demo-validation/dec-8-rehearsal.md` (C08).
 
 **Final rehearsal runbook (2026-11-29, Vale):** `docs/demo-validation/dec-8-rehearsal.md` finalized — every command in § 4 cross-checked against the actual CLI (`src.pipeline`, `src.web`, `src.remediation propose`/`apply`/`verify`), and the approval-gate failure modes verified with live exit codes and messages (missing `--approval` flag → exit 2 "the following arguments are required: --approval"; missing approval file → exit 1 "approval file not found … (explicit approval is required)"; mismatched approval → exit 1 "approval does not match the proposal. Expected exactly: 'APPROVED pyyaml==5.4'. Refusing to apply."). W11 evidence table updated to the verified messages. Final rehearsal pending December 8.
+
+**Verified 2026-11-30 (Vale) — dashboard-interactive (HTTP) demo flow, the in-browser path:**
+The dashboard now runs the full demo flow over a workshop session API that operates on an
+in-memory working copy under a temp dir (the repo's controlled project is never modified).
+New files: `src/web/workshop.py` (upload/scan/analyze/propose/apply/verify/snapshot/reset),
+`src/web/server.py` (POST `/upload`, `/scan`, `/analyze`, `/propose`, `/apply`, `/verify`,
+`/snapshot`, `/reset`; read-only mode unchanged via `--read-only`), `src/web/dashboard.html`
+(upload/scan/agent/remediation UI wired to the session API), `tests/test_workshop.py` (30
+tests: upload validation, scan errors/progress, agent invocation, approval gating, verify,
+dashboard controls). Verified live over HTTP against `examples/controlled-project/` (real
+OSV-Scanner + `uv lock`): upload → scan (18 findings, known topology) → analyze (26 turns,
+deterministic, no LLM) → propose (pyyaml 5.1 → 5.4, 6 advisories) → apply without approval
+(400, "package, target_version and approval are required") → apply with mismatched approval
+(400, "approval does not match the proposal. Expected exactly: 'APPROVED pyyaml==5.4'") →
+apply with correct approval (200, lockfile regenerated) → verify (rescan, status `verified`,
+resolved=6, new=0, unchanged=30, regressed=0, findings 18 → 15). Full suite: 352 passed,
+7 skipped, 29 subtests passed (2026-11-30, repo `.venv`, Python 3.14.4). Uncommitted in the
+working tree.
+
+**Verified 2026-11-30 (Vale, continued) — remediation target correctness + CRLF preservation:**
+Two corrections from the December demo rehearsal, both verified against the working tree.
+(1) *Per-package remediation target.* Confirmed the plan uses the package-level target —
+the highest *clean* (git-SHA dropped) scanner-provided fixed version across **all** of a
+package's advisories — not the first advisory's fixed version. On the real controlled-project
+scan: pyyaml 5.1 → **5.4** (not 5.2b1, which is only one advisory's fix), requests → **2.33.0**
+(git-SHA `74ea7cf…` excluded from the fixed-version set), urllib3 → **2.8.0** (all six
+40-char SHAs excluded). The same computation feeds both `build_remediation_plan`
+(`src/agent/agent.py`, now also emits a `packages` summary) and the workshop `propose` step
+(`src/remediation.pick_remediation`), so the dashboard and the interactive flow agree.
+(2) *CRLF line endings.* `Workshop._write`/`_read` (`src/web/workshop.py`) now use
+`newline=""` so a Windows-originated upload (CRLF) is written byte-for-byte instead of having
+its `\n` translated to `\r\n` on Windows (which would turn CRLF into `\r\r\n` and break the
+TOML). Added 2 regression tests to `tests/test_workshop.py` (CRLF upload written unchanged +
+still valid TOML; apply round-trip preserves CRLF and `.orig` backup is an exact copy).
+Re-verified the full flow **live over HTTP with CRLF input** (real OSV-Scanner + `uv lock`)
+against `examples/controlled-project/`: upload (CRLF lockfile + manifest) → scan (18 findings)
+→ analyze (deterministic, no LLM) → propose (pyyaml 5.1 → 5.4) → apply with approval
+(200, lockfile regenerated, `PyYAML==5.1` → `PyYAML==5.4`) → verify (status `verified`,
+resolved=6, new=0, unchanged=30, regressed=0, findings 18 → 15). Full suite this session:
+**358 passed, 7 skipped, 29 subtests passed** (repo `.venv`, Python 3.14.4, 15.5s). Uncommitted
+in the working tree. Note: the dashboard Findings tab counts by *group* (18) while the agent's
+internal `ScanResult` counts by *vulnerability entry* (36) — a pre-existing counting-granularity
+difference, not a defect in the remediation path.
 
 **Systemic risk vs. PHEI:** Systemic risk (CVE severity × topology) and PHEI (topology-only path-max × impact-multiplicity) are **separate results**. Risk is unavailable when topology or scoring evidence is missing.
 

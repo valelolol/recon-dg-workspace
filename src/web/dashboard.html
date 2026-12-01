@@ -8,81 +8,177 @@
   :root{
     --bg:#0f1216; --card:#161b22; --edge:#2a3340; --text:#d6dbe2;
     --muted:#8a94a3; --accent:#4da3ff; --ok:#3fb96f; --warn:#ffb52a;
-    --bad:#ff5e62; --det:#7c8b9e;
+    --bad:#ff5e62; --det:#7c8b9e; --yellow:#e2c94c;
   }
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,
     'Helvetica Neue',Arial,sans-serif;background:var(--bg);color:var(--text);
-    line-height:1.45;padding:24px}
-  h1{margin:0 0 4px;font-size:1.4rem;letter-spacing:-.01em}
-  .sub{color:var(--muted);font-size:.9rem;margin:0 0 20px}
+    line-height:1.45;padding:16px}
+  h1{margin:0 0 2px;font-size:1.3rem;letter-spacing:-.01em}
+  .sub{color:var(--muted);font-size:.85rem;margin:0 0 12px}
   .wrap{max-width:1080px;margin:0 auto}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
-    gap:12px;margin-bottom:20px}
+  /* Tabs */
+  .tabs{display:flex;gap:8px;margin-bottom:14px}
+  .tab{background:var(--card);border:1px solid var(--edge);color:var(--muted);
+    padding:6px 16px;border-radius:8px 8px 0 0;font-size:.9rem;cursor:pointer;
+    font-family:inherit}
+  .tab.active{color:var(--text);border-bottom-color:var(--edge);background:#1b222c}
+  .tabpanel{display:none}
+  .tabpanel.active{display:block}
+  /* Grids */
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+    gap:10px;margin-bottom:14px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
+  @media (max-width:760px){.grid2{grid-template-columns:1fr}}
   .card{background:var(--card);border:1px solid var(--edge);border-radius:10px;
-    padding:14px 16px}
-  .card .k{color:var(--muted);font-size:.72rem;text-transform:uppercase;
-    letter-spacing:.06em;margin:0 0 6px}
-  .card .v{font-size:1.1rem;font-weight:600;word-break:break-word}
-  .card .v.muted{color:var(--muted);font-weight:400;font-size:.9rem}
-  .section{margin-bottom:22px}
-  .section h2{font-size:1rem;margin:0 0 12px;color:var(--accent);
+    padding:12px 14px}
+  .card .k{color:var(--muted);font-size:.7rem;text-transform:uppercase;
+    letter-spacing:.06em;margin:0 0 4px}
+  .card .v{font-size:1.05rem;font-weight:600;word-break:break-word}
+  .card .v.muted{color:var(--muted);font-weight:400;font-size:.85rem}
+  .section{margin-bottom:14px}
+  .section h2{font-size:.95rem;margin:0 0 8px;color:var(--accent);
     text-transform:none;letter-spacing:0}
-  .finding{background:var(--card);border:1px solid var(--edge);border-radius:10px;
-    padding:14px 16px;margin-bottom:10px}
-  .finding .pkg{font-weight:700;font-size:1.02rem;margin:0 0 6px}
-  .finding .meta{color:var(--muted);font-size:.88rem;margin:0 0 8px}
-  .badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:.7rem;
-    font-weight:600;letter-spacing:.04em;text-transform:uppercase;border:1px solid}
+  .note{font-size:.85rem;color:var(--muted);margin-top:4px}
+  /* Severity badges: red=high/critical, orange=medium, yellow=low, green=clean/verified, neutral=unknown */
+  .badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:.68rem;
+    font-weight:600;letter-spacing:.04em;text-transform:uppercase;border:1px solid;
+    white-space:nowrap}
+  .badge.sev-high{color:#ff8f93;border-color:var(--bad);background:#2a1517}
+  .badge.sev-medium{color:#ffce7a;border-color:var(--warn);background:#241a0e}
+  .badge.sev-low{color:#f0dd9a;border-color:var(--yellow);background:#211d0e}
+  .badge.sev-unknown{color:var(--muted);border-color:var(--edge);background:#10151c}
+  .badge.sev-clean{color:var(--ok);border-color:var(--ok);background:#101812}
   .badge.model{color:#7fd4ff;border-color:#2e6faa;background:#0e2333}
   .badge.det{color:var(--det);border-color:#3a4552;background:#10151c}
-  .explanation{background:#10151c;border-left:3px solid var(--accent);
-    padding:10px 12px;border-radius:0 8px 8px 0;margin-top:8px;font-size:.93rem}
-  .explanation.det .lbl{color:var(--muted)}
-  .note{font-size:.85rem;color:var(--muted);margin-top:4px}
+  /* Findings */
+  .finding{background:var(--card);border:1px solid var(--edge);border-radius:10px;
+    padding:12px 14px;margin-bottom:8px}
+  .finding .pkg{font-weight:700;font-size:.98rem;margin:0 0 4px}
+  .finding .meta{color:var(--muted);font-size:.85rem;margin:0 0 6px}
+  .finding .note{margin-top:3px}
+  .finding .detail{display:none;margin-top:8px;padding:10px 12px;border-radius:8px;
+    background:#10151c;border:1px solid var(--edge)}
+  .finding.open .detail{display:block}
+  .finding .toggle{color:var(--accent);font-size:.8rem;cursor:pointer;border:none;
+    background:none;padding:0;margin-top:6px;font-family:inherit}
+  /* Session / upload */
+  .session{background:var(--card);border:1px solid var(--edge);border-radius:10px;
+    padding:12px 14px;margin-bottom:14px}
+  .session .head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .session .k{color:var(--muted);font-size:.7rem;text-transform:uppercase;
+    letter-spacing:.06em}
+  .upload-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+  .upload-row label{font-size:.85rem;color:var(--muted);display:flex;align-items:center;gap:6px}
+  .upload-row input[type=file]{font-size:.8rem}
+  button.act{background:var(--accent);color:#06131f;border:none;border-radius:8px;
+    padding:6px 14px;font-size:.85rem;cursor:pointer;font-weight:600;font-family:inherit}
+  button.act:disabled{background:#2a3340;color:var(--muted);cursor:not-allowed}
+  button.act.ok{background:var(--ok);color:#06131f}
+  /* Agent panel */
+  .agent{background:var(--card);border:1px solid var(--edge);border-radius:10px;
+    padding:12px 14px}
+  .agent h2{margin:0 0 8px}
+  .narrative{font-size:.92rem;margin:0 0 10px}
+  .evidence{list-style:none;padding:0;margin:0 0 8px}
+  .evidence li{font-size:.82rem;color:var(--muted);margin:0 0 6px;padding-left:14px;
+    position:relative}
+  .evidence li::before{content:"•";position:absolute;left:0}
+  .evidence li .tool{color:var(--text);font-weight:600}
+  /* Remediation */
+  .remed-item{background:var(--card);border:1px solid var(--edge);border-radius:10px;
+    padding:12px 14px;margin-bottom:10px}
+  .remed-item .pkg{font-weight:700;font-size:.98rem;margin:0 0 4px}
+  .remed-item .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+  .remed-item .note{margin-top:3px}
+  .remed-item .detail{display:none;margin-top:8px;padding:10px 12px;border-radius:8px;
+    background:#10151c;border:1px solid var(--edge)}
+  .remed-item.open .detail{display:block}
+  .remed-item .toggle{color:var(--accent);font-size:.8rem;cursor:pointer;border:none;
+    background:none;padding:0;margin-top:6px;font-family:inherit}
+  input[type=text].approval{background:#10151c;border:1px solid var(--edge);
+    color:var(--text);border-radius:6px;padding:6px 8px;font-size:.82rem;font-family:inherit;
+    min-width:260px;flex:1}
+  /* Batch apply (multiple packages, single lock regeneration) */
+  .batch-apply{background:var(--card);border:1px solid var(--edge);border-radius:10px;
+    padding:12px 14px;margin-bottom:10px}
+  .batch-apply h3{font-size:.9rem;margin:0 0 6px;color:var(--accent)}
+  .batch-apply .note{margin-top:3px}
+  .batch-row{display:flex;align-items:center;gap:8px;margin-top:4px}
+  .batch-row input[type=checkbox]{accent-color:var(--accent)}
+  input[type=textarea].batch-approval{background:#10151c;border:1px solid var(--edge);
+    color:var(--text);border-radius:6px;padding:6px 8px;font-size:.82rem;font-family:inherit;
+    width:100%;min-height:70px;margin-top:8px}
   .verif{background:var(--card);border:1px solid var(--edge);border-radius:10px;
-    padding:14px 16px}
+    padding:12px 14px}
   .verif.not_run{border-color:#6b4446;background:#1b1417}
   .verif.verified{border-color:#2e6f46;background:#101812}
+  .verif.error{border-color:#6b4446;background:#1b1417}
   .count{display:inline-block;margin:0 6px 0 0;padding:2px 8px;border-radius:6px;
     background:#1a2029;color:#e8ecf2;font-size:.85rem;font-weight:600}
-  .footer{margin-top:28px;color:var(--muted);font-size:.8rem;
-    border-top:1px solid var(--edge);padding-top:14px}
+  .footer{margin-top:20px;color:var(--muted);font-size:.78rem;
+    border-top:1px solid var(--edge);padding-top:12px}
   .error{color:var(--bad)}
   .chips{display:flex;flex-wrap:wrap;gap:6px}
   .chip{background:#10151c;border:1px solid var(--edge);border-radius:6px;
-    padding:3px 9px;font-size:.82rem;color:var(--muted)}
+    padding:2px 8px;font-size:.8rem;color:var(--muted)}
   .chips .chip.pk{color:var(--text);background:#151c26;border-color:#2f4560}
+  .legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px}
 </style>
 </head>
 <body>
 <div class="wrap" id="app">
   <h1>RECON-DG — Dependency Risk Report</h1>
   <p class="sub" id="subtitle">Loading report…</p>
-  <div class="section" id="summary"></div>
-  <div class="section" id="topology"></div>
-  <div class="section">
-  <label for="package-search">Search packages:</label>
-  <input
-    type="search"
-    id="package-search"
-    placeholder="Enter package name..."
-    maxlength="100"
-  />
-</div>
-  <div class="section">
-  <label for="severity-filter">Minimum severity score:</label>
-  <select id="severity-filter">
-    <option value="all">All</option>
-    <option value="4">4.0 or higher</option>
-    <option value="7">7.0 or higher</option>
-    <option value="9">9.0 or higher</option>
-    <option value="unknown">Unknown only</option>
-  </select>
-</div>
-<div class="section" id="findings"></div>
-  <div class="section" id="remediation"></div>
-  <div class="section" id="verification"></div>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="overview">Overview</button>
+    <button class="tab" data-tab="remediation">Remediation</button>
+  </nav>
+
+  <div class="tabpanel active" id="tab-overview">
+    <section class="session" id="session">
+      <div class="head">
+        <span class="k">Session</span>
+        <span class="note" id="session-status">No lockfile uploaded yet.</span>
+      </div>
+      <div class="upload-row" id="session-actions">
+        <label>Lockfile <input type="file" id="lockfile-file" accept=".lock,.txt,.toml"></label>
+        <label>Manifest (optional) <input type="file" id="manifest-file" accept=".toml"></label>
+        <button class="act" id="upload-btn">Upload</button>
+        <button class="act" id="scan-btn" disabled>Run scan</button>
+        <button class="act" id="reset">Reset session</button>
+      </div>
+      <p class="note" id="upload-status"></p>
+    </section>
+
+    <div class="section" id="summary"></div>
+    <div class="grid2">
+      <div id="risk-topology"></div>
+      <div id="agent-panel"></div>
+    </div>
+    <div class="section" id="findings">
+      <div class="upload-row">
+        <label for="package-search">Search packages:</label>
+        <input type="search" id="package-search"
+          placeholder="Enter package name..." maxlength="100"/>
+        <label for="severity-filter">Minimum severity score:</label>
+        <select id="severity-filter">
+          <option value="all">All</option>
+          <option value="4">4.0 or higher</option>
+          <option value="7">7.0 or higher</option>
+          <option value="9">9.0 or higher</option>
+          <option value="unknown">Unknown only</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabpanel" id="tab-remediation">
+    <div class="section" id="remediation"></div>
+    <div class="section" id="verification"></div>
+  </div>
+
   <div id="ai-note"></div>
   <div class="footer" id="footer"></div>
 </div>
@@ -118,14 +214,37 @@ function badge(kind){
 function esc(s){return s==null?'':String(s);}
 function fmtScore(v){return v==null?'—':Number(v).toFixed(2);}
 
+// Severity label: mirrors src/web/osv_normalizer.severity_label (9.0/7.0/4.0).
+// null / missing score -> "unknown" (never fabricated).
+function severityLabel(score){
+  if(score==null || score===undefined || !Number.isFinite(Number(score))) return 'unknown';
+  const s=Number(score);
+  if(s>=9.0) return 'critical';
+  if(s>=7.0) return 'high';
+  if(s>=4.0) return 'medium';
+  return 'low';
+}
+// Color semantics: red=high/critical, orange=medium, yellow=low, green=clean/verified, neutral=unknown.
+function severityColor(label){
+  if(label==='critical'||label==='high') return 'sev-high';
+  if(label==='medium') return 'sev-medium';
+  if(label==='low') return 'sev-low';
+  if(label==='clean') return 'sev-clean';
+  return 'sev-unknown';
+}
+
 let report=null;
 let searchTerm = "";
 let severityFilter = "all";
+let showAll = false;
+const VIEW_LIMIT = 5;
+let session = null;          // POST /snapshot response
+let agentReport = null;
+let applied = {};            // package -> {applied, target, diff, status}
 
 document.getElementById("severity-filter")
   .addEventListener("change", function () {
     severityFilter = this.value;
-
     if (report) {
       render();
     }
@@ -138,6 +257,18 @@ document.getElementById("package-search")
       render();
     }
   });
+
+// Tab switching
+document.getElementById("tabs").addEventListener("click", function (e) {
+  const btn = e.target.closest("[data-tab]");
+  if (!btn) return;
+  const tab = btn.getAttribute("data-tab");
+  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+  btn.classList.add("active");
+  document.getElementById("tab-overview").classList.toggle("active", tab === "overview");
+  document.getElementById("tab-remediation").classList.toggle("active", tab === "remediation");
+});
+
 function render(){
   const app=document.getElementById('app');
   if(!report){app.innerHTML='';return;}
@@ -145,8 +276,12 @@ function render(){
   const src=report.source_path||'';
   const mode=report.scan_mode||'';
   const sub=document.getElementById('subtitle');
+  // Turn counts live on the agent report, not the scan report; when the report
+  // carries no turn data, show nothing rather than a fabricated "0/0".
+  const turns=report.turns_used!=null
+    ? `${report.turns_used}/${report.max_turns||0} turns · ` : '';
   sub.textContent=`source: ${src||'(unnamed)'} · ${mode||'unknown mode'} · `
-    +`${report.turns_used||0}/${report.max_turns||0} turns · `
+    +`${turns}`
     +`${report.used_llm?'LLM supplied (may still fall back to deterministic policy)':'no LLM supplied'}`;
   if(report.error){
     sub.replaceChildren(textEl('span',['class','error'],
@@ -189,9 +324,9 @@ function render(){
   rn.textContent=(risk.message||'')+(riskScoreMsg(risk));
   sum.appendChild(rn);
 
-  // Topology
-  const top=document.getElementById('topology'); top.innerHTML='';
-  top.appendChild(textEl('h2',null,'Dependency topology'));
+  // Topology + risk (compact, in left column)
+  const top=document.getElementById('risk-topology'); top.innerHTML='';
+  top.appendChild(textEl('h2',null,'Risk & topology'));
   const topo=report.topology||{};
   if(topo.status==='known'){
     const stats=el('div',['class','note']);
@@ -199,9 +334,9 @@ function render(){
     top.appendChild(stats);
     const edges=el('div',['class','chips']);
     (topo.edges||[]).forEach(e=>{
-      const src=Array.isArray(e.source)?e.source.join('@'):e.source;
-      const tgt=Array.isArray(e.target)?e.target.join('@'):e.target;
-      edges.appendChild(textEl('span',['class','chip edge'],src+' -> '+tgt));
+      const s=Array.isArray(e.source)?e.source.join('@'):e.source;
+      const t=Array.isArray(e.target)?e.target.join('@'):e.target;
+      edges.appendChild(textEl('span',['class','chip edge'],s+' -> '+t));
     });
     top.appendChild(edges);
   }
@@ -219,11 +354,12 @@ function render(){
   }
   top.appendChild(tnote);
 
-  // Findings
+  // Findings (compact list with "View all")
   const fsec=document.getElementById('findings'); fsec.innerHTML='';
   const findingsHeading=textEl('h2',null,'Findings ('+(report.findings_count||0)+')');
   fsec.appendChild(findingsHeading);
   let visibleFindings=0;
+  let totalVisible=0;
   (report.findings||[]).forEach((f,idx)=>{
 
   const packageName = String(f.package_name || "").toLowerCase();
@@ -244,74 +380,264 @@ if (severityFilter === "unknown") {
     return;
   }
 }
-    const c=el('div',['class','finding']);
-    c.appendChild(textEl('div',['class','pkg'],
-      f.package_name+'@'+f.version));
-    const meta=el('div',['class','meta']);
-    const adv=f.vulnerability_id||'';
-    const mparts=[];
-    mparts.push(adv+(f.aliases&&f.aliases.length?' ('+f.aliases.join(', ')+')':''));
-    mparts.push(f.ecosystem?'('+f.ecosystem+')':'');
-    if(f.published) mparts.push('published '+f.published);
-    if(f.vulnerability_spec) mparts.push('affected '+f.vulnerability_spec);
-    meta.textContent=mparts.join(' · ');
-    c.appendChild(meta);
-    // severity (never fabricates a number)
-    let sev;
-    if(f.severity_score!=null){sev='CVSS '+fmtScore(f.severity_score);}
-    else {sev='no numeric CVSS score reported (severity unspecified)';}
-    if(f.severity_vector) sev+=' · vector: '+f.severity_vector;
-    c.appendChild(textEl('div',['class','note'],sev));
-    if(f.fixed_versions&&f.fixed_versions.length){
-      const fv=el('div',['class','note']);
-      fv.textContent='scanner-provided fixed versions: '+f.fixed_versions.join(', ');
-      c.appendChild(fv);
-    }
-    // explanation (AI) with source badge
-    const expl=(report.ai_explanations||[])[idx]||{};
-    const box=el('div',['class','explanation '+(expl.source==='model'?'':'det')]);
-    box.appendChild(textEl('span',['class','lbl','note'],
-      expl.source==='model'?'AI (local model):':'deterministic fallback:'));
-    const t=el('span');
-    t.textContent=expl.text||'';
-    box.appendChild(t);
-    c.appendChild(box);
-    fsec.appendChild(c);
-    visibleFindings++;
+  totalVisible++;
+  if(!showAll && visibleFindings>=VIEW_LIMIT) return;
+
+  const c=el('div',['class','finding']);
+  c.appendChild(textEl('div',['class','pkg'],
+    f.package_name+'@'+f.version));
+  const meta=el('div',['class','meta']);
+  const adv=f.vulnerability_id||'';
+  const mparts=[];
+  mparts.push(adv+(f.aliases&&f.aliases.length?' ('+f.aliases.join(', ')+')':''));
+  mparts.push(f.ecosystem?'('+f.ecosystem+')':'');
+  if(f.published) mparts.push('published '+f.published);
+  if(f.vulnerability_spec) mparts.push('affected '+f.vulnerability_spec);
+  meta.textContent=mparts.join(' · ');
+  c.appendChild(meta);
+  // severity badge (plain-language label; never fabricates a number)
+  const sevLabel=severityLabel(f.severity_score);
+  const sevBadge=el('span',['class','badge '+severityColor(sevLabel)]);
+  sevBadge.textContent=sevLabel;
+  c.appendChild(sevBadge);
+  if(f.severity_score!=null){
+    c.appendChild(textEl('div',['class','note'],'CVSS '+fmtScore(f.severity_score)));
+  } else {
+    c.appendChild(textEl('div',['class','note'],'no numeric CVSS score reported (severity unspecified)'));
+  }
+  if(f.severity_vector) c.appendChild(textEl('div',['class','note'],'vector: '+f.severity_vector));
+  // expanded technical details (revealed on demand)
+  const detail=el('div',['class','detail']);
+  if(f.fixed_versions&&f.fixed_versions.length){
+    detail.appendChild(textEl('div',['class','note'],
+      'scanner-provided fixed versions: '+f.fixed_versions.join(', ')));
+  }
+  const expl=(report.ai_explanations||[])[idx]||{};
+  const box=el('div',['class','explanation '+(expl.source==='model'?'':'det')]);
+  box.appendChild(textEl('span',['class','lbl','note'],
+    expl.source==='model'?'AI (local model):':'deterministic fallback:'));
+  const t=el('span');
+  t.textContent=expl.text||'';
+  box.appendChild(t);
+  detail.appendChild(box);
+  c.appendChild(detail);
+  const toggle=el('button',['class','toggle'],f.severity_score==null?'show details':'hide details');
+  toggle.addEventListener('click',()=>{ c.classList.toggle('open'); });
+  c.appendChild(toggle);
+  fsec.appendChild(c);
+  visibleFindings++;
   });
   findingsHeading.textContent='Findings ('+visibleFindings+' of '+(report.findings||[]).length+')';
+  const viewAll=el('button',['class','act'],'');
+  if(totalVisible>visibleFindings){
+    viewAll.textContent='View all ('+totalVisible+')';
+    viewAll.disabled=false;
+    viewAll.addEventListener('click',()=>{ showAll=true; render(); });
+    fsec.appendChild(viewAll);
+  } else {
+    fsec.appendChild(textEl('button',['class','act disabled'],'View all'));
+  }
   if(!(report.findings||[]).length){
     fsec.appendChild(textEl('p',['class','note'],'No findings in this report.'));
   }
 
-  // Remediation
+  renderRemediation();
+  renderVerification();
+  renderAgent();
+  renderSession();
+}
+function riskScoreMsg(risk){
+  return risk.score!=null? (' (score '+risk.score+')'):'';
+}
+
+function renderRemediation(){
   const rsec=document.getElementById('remediation'); rsec.innerHTML='';
   const remediation=report.remediation||null;
-  if(remediation&&remediation.plan&&remediation.plan.items&&remediation.plan.items.length){
-    rsec.appendChild(textEl('h2',null,'Remediation plan'));
-    const plan=remediation.plan;
-    plan.items.forEach(it=>{
-      const c=el('div',['class','finding']);
-      c.appendChild(textEl('div',['class','pkg'],
-        it.package_name+'@'+it.installed_version+' — '+it.vulnerability_id));
-      c.appendChild(textEl('div',['class','note'],'affected '+
-        (it.affected_range||'unspecified')));
-      c.appendChild(textEl('div',['class','note'],
-        'recommended: '+(it.recommended_action||'none provided')));
-      const fv=it.fixed_versions;
-      if(fv&&fv.length){
-        c.appendChild(textEl('div',['class','note'],
-          'fixed versions (scanner): '+fv.join(', ')));
-      }
-      rsec.appendChild(c);
-    });
-  } else {
+  const plan=remediation&&remediation.plan?remediation.plan:null;
+  const packages=plan&&Array.isArray(plan.packages)?plan.packages:[];
+  if(!packages.length){
     rsec.appendChild(textEl('p',['class','note'],
-      ' No remediation plan in this report ' +
+      'No remediation plan in this report ' +
       '(no findings, or no baseline plan produced).'));
+    return;
   }
-  // Verification
+  rsec.appendChild(textEl('h2',null,'Remediation plan'));
+  // The plan is package-level (new planner): one entry per package, carrying the
+  // installed (current) version and the proposed target. Per-advisory detail is
+  // aggregated from plan.items for the expandable evidence.
+  const itemsByPkg=new Map();
+  (plan.items||[]).forEach(it=>{
+    if(!itemsByPkg.has(it.package_name)) itemsByPkg.set(it.package_name,[]);
+    itemsByPkg.get(it.package_name).push(it);
+  });
+  packages.forEach(p=>{
+    const name=p.package_name;
+    const target=p.target_version;
+    const c=el('div',['class','remed-item']);
+    c.appendChild(textEl('div',['class','pkg'],
+      name+' @ '+(p.installed_version||'unknown')+' → '+(target||'no stable target')));
+    c.appendChild(textEl('div',['class','note'],'advisories addressed: '+(p.affected_count||0)));
+    c.appendChild(textEl('div',['class','note'],'rationale: '+(p.recommended_action||'')));
+    // Expandable technical evidence: per-advisory scanner detail (never invented).
+    const items=itemsByPkg.get(name)||[];
+    if(items.length){
+      const detail=el('div',['class','detail']);
+      items.forEach(it=>{
+        detail.appendChild(textEl('div',['class','note'],
+          (it.vulnerability_id||'?')+' — affected '+(it.affected_range||'unspecified')+
+          (it.fixed_versions&&it.fixed_versions.length?' — fixed in '+it.fixed_versions.join(', '):'')));
+      });
+      c.appendChild(detail);
+      const toggle=el('button',['class','toggle'],'show evidence');
+      toggle.addEventListener('click',()=>{ c.classList.toggle('open'); });
+      c.appendChild(toggle);
+    }
+    // Interactive remediation (session mode only)
+    if(session && session.has_scan){
+      const actions=el('div',['class','remed-actions']);
+      c.appendChild(actions);
+      renderRemediationActions(actions, name);
+    }
+    rsec.appendChild(c);
+  });
+  // Batch apply (session mode only): for interdependent packages that cannot
+  // be bumped individually (e.g. requests + urllib3), select the packages to
+  // update together and regenerate the lockfile once.
+  if(session && session.has_scan){
+    renderBatchApply(packages, rsec);
+  }
+}
+
+function renderRemediationActions(actions, package, items){
+  // Fetch the bounded proposal for this package, then show approval/apply/verify.
+  const statusEl=textEl('div',['class','note'],'proposing…');
+  actions.appendChild(statusEl);
+  post('/propose', {package: package}).then(res=>{
+    const proposal=res.proposal;
+    if(!proposal){
+      statusEl.textContent='no bounded remediation for this package (no clean scanner-provided fixed version).';
+      return;
+    }
+    actions.innerHTML='';
+    actions.appendChild(textEl('div',['class','pkg'],package+'@'+proposal.installed_version));
+    actions.appendChild(textEl('div',['class','note'],'affected: '+proposal.advisories.map(a=>a.vulnerability_id).join(', ')));
+    actions.appendChild(textEl('div',['class','note'],'target version: '+proposal.target_version));
+    const row=el('div',['class','row']);
+    // The approval input starts EMPTY: the user must type the exact approval
+    // string (shown below) before Apply is enabled. The server re-checks the
+    // approval against the proposal, so the UI gate is not the only one.
+    const approvalInput=textEl('input',['class','approval']);
+    approvalInput.setAttribute('placeholder','paste the approval');
+    row.appendChild(approvalInput);
+    const applyBtn=el('button',['class','act'],'Apply');
+    applyBtn.disabled=true;
+    approvalInput.addEventListener('input',()=>{
+      applyBtn.disabled = approvalInput.value.trim()!==expectedApproval(proposal);
+    });
+    row.appendChild(applyBtn);
+    actions.appendChild(row);
+    actions.appendChild(textEl('div',['class','note'],
+      'type exactly: '+expectedApproval(proposal)));
+    const status=el('div',['class','note']);
+    row.appendChild(status);
+    actions.appendChild(status);
+    applyBtn.addEventListener('click',()=>{
+      applyBtn.disabled=true;
+      post('/apply',{package:package,target_version:proposal.target_version,approval:approvalInput.value.trim()})
+        .then(res=>{
+          applied[package]={status:res.status,target:proposal.target_version,diff:res.diff};
+          status.textContent='applied. lockfile regenerated: '+(res.lockfile_regenerated?'yes':'no').toLowerCase();
+          const verifyBtn=el('button',['class','act ok'],'Verify');
+          row.appendChild(verifyBtn);
+          verifyBtn.addEventListener('click',()=>{
+            verifyBtn.disabled=true;
+            post('/verify',{})
+              .then(vres=>{ report=vres; render(); renderSession(); })
+              .catch(e=>{ status.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
+          });
+        })
+        .catch(e=>{ status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
+    });
+  }).catch(e=>{ statusEl.textContent='could not propose: '+e.message; });
+}
+
+function expectedApproval(proposal){
+  return 'APPROVED '+proposal.package_name+'=='+proposal.target_version;
+}
+
+function approvalCovers(approvalText, expectedLines){
+  // True when the approval text contains one exact line per expected approval
+  // (case-insensitive, as the server checks). Empty text covers nothing.
+  if(!expectedLines.length) return false;
+  const lines=String(approvalText||'').split(/\r?\n/).map(l=>l.trim().toUpperCase()).filter(Boolean);
+  return expectedLines.every(e=>lines.includes(e.toUpperCase()));
+}
+
+function renderBatchApply(packages, section){
+  const wrap=textEl('div',['class','batch-apply']);
+  wrap.appendChild(textEl('h3',null,'Apply selected packages (single lock regeneration)'));
+  wrap.appendChild(textEl('div',['class','note'],
+    'Some packages cannot be bumped individually (cross-version constraints, e.g. requests + urllib3). '
+    +('Select the packages to update together — all pins change and the lockfile is regenerated once.')));
+  const checks=[];
+  packages.forEach(p=>{
+    if(!p.target_version) return;
+    const row=el('div',['class','batch-row']);
+    const cb=textEl('input',['class','batch-check']);
+    cb.setAttribute('type','checkbox');
+    row.appendChild(cb);
+    row.appendChild(textEl('span',['class','note'],
+      p.package_name+' @ '+(p.installed_version||'unknown')+' → '+p.target_version+
+      ' ('+(p.affected_count||0)+' advisories)'));
+    wrap.appendChild(row);
+    checks.push({name:p.package_name, target:p.target_version, cb});
+  });
+  if(!checks.length){
+    wrap.appendChild(textEl('p',['class','note'],'No packages with a stable target.'));
+    section.appendChild(wrap);
+    return;
+  }
+  const approvalInput=textEl('textarea',['class','batch-approval']);
+  approvalInput.setAttribute('placeholder','type the exact approval lines for every selected package');
+  wrap.appendChild(approvalInput);
+  const applyBtn=el('button',['class','act'],'Apply selected');
+  applyBtn.disabled=true;
+  wrap.appendChild(applyBtn);
+  const status=textEl('div',['class','note']);
+  wrap.appendChild(status);
+  const refresh=()=>{
+    const selected=checks.filter(c=>c.cb.checked);
+    const expected=selected.map(c=>expectedApproval({package_name:c.name,target_version:c.target}));
+    applyBtn.disabled=selected.length===0 || !approvalCovers(approvalInput.value, expected);
+  };
+  checks.forEach(c=>c.cb.addEventListener('change',refresh));
+  approvalInput.addEventListener('input',refresh);
+  applyBtn.addEventListener('click',()=>{
+    applyBtn.disabled=true;
+    const selected=checks.filter(c=>c.cb.checked);
+    post('/apply',{packages:selected.map(c=>c.name),approval:approvalInput.value.trim()})
+      .then(res=>{
+        selected.forEach(c=>{ applied[c.name]={status:res.status,target:c.target,diff:res.diff}; });
+        status.textContent='applied. lockfile regenerated: '+(res.lockfile_regenerated?'yes':'no').toLowerCase();
+        const verifyBtn=el('button',['class','act ok'],'Verify');
+        applyBtn.parentNode.insertBefore(verifyBtn, applyBtn);
+        verifyBtn.disabled=true;
+        verifyBtn.addEventListener('click',()=>{
+          verifyBtn.disabled=true;
+          post('/verify',{})
+            .then(vres=>{ report=vres; render(); renderSession(); })
+            .catch(e=>{ status.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
+        });
+        applyBtn.remove();
+      })
+      .catch(e=>{ status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
+  });
+  section.appendChild(wrap);
+}
+
+function renderVerification(){
   const vsec=document.getElementById('verification'); vsec.innerHTML='';
+  const remediation=report.remediation||null;
   if(remediation&&remediation.verification){
     vsec.appendChild(textEl('h2',null,'After-scan verification'));
     const v=remediation.verification;
@@ -338,26 +664,169 @@ if (severityFilter === "unknown") {
     }
     vsec.appendChild(card);
   } else {
-  vsec.appendChild(textEl('p',['class','note'],
-    'No after-scan verification ' +
-    '(after_scan_report was not supplied for this report).'));
+    vsec.appendChild(textEl('p',['class','note'],
+      'No after-scan verification ' +
+      '(after_scan_report was not supplied for this report).'));
+  }
 }
 
-  // AI note
-  const srcInfo=report.explanation_source||{};
-  const anote=el('p',['class','note']);
-  anote.textContent=
-    'Explanations are additive and review-only. '
-    +(srcInfo.total?
-       `Source: ${srcInfo.model} model, ${srcInfo.deterministic} deterministic.`:'')
-+(' The model (when used) restates only scanner-grounded facts; ' +
-  'do not treat it as authoritative. Severity and risk values are scanner-grounded ' +
-  'and are never modified by the AI layer.');
-document.getElementById('ai-note').replaceChildren(anote);
+function renderAgent(){
+  const panel=document.getElementById('agent-panel'); panel.innerHTML='';
+  panel.appendChild(textEl('h2',null,'Agent'));
+  if(agentReport){
+    const ar=agentReport;
+    panel.appendChild(textEl('div',['class','narrative'],ar.narrative||'(no narrative)'));
+    if(ar.evidence&&Array.isArray(ar.evidence.steps)){
+      const ul=el('ul',['class','evidence']);
+      ar.evidence.steps.forEach(s=>{
+        const li=el('li',null);
+        const tool=textEl('span',['class','tool'],s.tool||'?');
+        li.appendChild(tool);
+        li.appendChild(textEl('span',null,' — '+s.note));
+        ul.appendChild(li);
+      });
+      panel.appendChild(ul);
+    }
+    panel.appendChild(textEl('div',['class','note'],
+      'turns used: '+(ar.turns_used||0)+' / '+(ar.max_turns||0)+
+      ' · source: '+(ar.used_llm?'local model':'deterministic (no model)')));
+    panel.appendChild(textEl('div',['class','note'],
+      'The agent restates only scanner-grounded facts; it is not authoritative.'));
+  } else {
+    if(session && session.has_scan){
+      const btn=el('button',['class','act'],'Analyze with agent');
+      btn.addEventListener('click',()=>{
+        btn.disabled=true;
+        post('/analyze',{})
+          .then(res=>{ agentReport=res; renderAgent(); })
+          .catch(e=>{ btn.disabled=false;
+            panel.appendChild(textEl('div',['class','note error'],'analyze failed: '+e.message)); });
+      });
+      panel.appendChild(btn);
+      panel.appendChild(textEl('div',['class','note'],
+        'Runs the bounded decision-tree investigation over this scan (deterministic, no model).'));
+    } else {
+      panel.appendChild(textEl('div',['class','note'],
+        'Run a scan in this session to use the agent. '));
+      panel.appendChild(textEl('div',['class','note'],
+        '(the agent works on a live scan, not a served report file).'));
+    }
+  }
 }
-function riskScoreMsg(risk){
-  return risk.score!=null? (' (score '+risk.score+')'):'';
+
+function renderSession(){
+  const statusEl=document.getElementById('session-status');
+  if(!session){
+    statusEl.textContent='No lockfile uploaded yet.';
+    document.getElementById('scan-btn').disabled=true;
+    return;
+  }
+  const s=session;
+  const parts=[];
+  if(s.has_lockfile) parts.push('lockfile: '+ (s.has_lockfile?'uploaded':'-'));
+  if(s.has_manifest) parts.push('manifest: uploaded');
+  if(s.has_scan) parts.push('scanned');
+  if(s.has_agent) parts.push('analyzed');
+  statusEl.textContent=parts.length?parts.join(' · '):'no lockfile uploaded yet.';
+  document.getElementById('scan-btn').disabled = !s.has_lockfile;
 }
+
+// ---- HTTP helpers ----
+function post(path, body){
+  return fetch(path, {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: body==null?undefined:JSON.stringify(body),
+  }).then(r=>{
+    if(!r.ok){
+      return r.json().then(j=>{ throw new Error((j&&j.error)||('status '+r.status)); })
+        .catch(()=>{ throw new Error('status '+r.status); });
+    }
+    return r.json();
+  });
+}
+
+function fileToB64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=e=>{
+      const bytes=new Uint8Array(e.target.result);
+      let bin='';
+      const chunk=0x2000;
+      for(let i=0;i<bytes.length;i+=chunk){
+        bin+=String.fromCharCode.apply(null, bytes.subarray(i,i+chunk));
+      }
+      resolve(btoa(bin));
+    };
+    reader.onerror=reject;
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function uploadAndSave(){
+  const lf=document.getElementById('lockfile-file').files[0];
+  const mf=document.getElementById('manifest-file').files[0];
+  const statusEl=document.getElementById('upload-status');
+  statusEl.textContent='uploading…';
+  try{
+    const lockfile_b64 = lf ? await fileToB64(lf) : null;
+    const manifest_b64 = mf ? await fileToB64(mf) : null;
+    const res=await post('/upload',{
+      lockfile_name: lf?lf.name:null,
+      lockfile_b64: lockfile_b64,
+      manifest_name: mf?mf.name:null,
+      manifest_b64: manifest_b64,
+    });
+    statusEl.textContent='uploaded '+ (res.lockfile_name||'lockfile') + (res.manifest_name?' + '+res.manifest_name:'');
+    document.getElementById('scan-btn').disabled=false;
+  }catch(e){
+    statusEl.textContent='upload failed: '+e.message;
+  }
+}
+
+document.getElementById('upload-btn').addEventListener('click', uploadAndSave);
+document.getElementById('scan-btn').addEventListener('click', async function(){
+  const btn=this;
+  btn.disabled=true;
+  const statusEl=document.getElementById('upload-status');
+  statusEl.textContent='running scan…';
+  // Poll the server for the current step label while the scan runs.
+  const poll=setInterval(()=>{
+    fetch('/progress').then(r=>{
+      if(r.ok) return r.json();
+      return null;
+    }).then(j=>{
+      if(j && j.progress) statusEl.textContent=j.progress;
+    }).catch(()=>{});
+  }, 800);
+  try{
+    const res=await post('/scan',{});
+    report=res;
+    agentReport=null;
+    applied={};
+    render();
+    statusEl.textContent='scan complete: '+(res.findings_count||0)+' findings.';
+  }catch(e){
+    statusEl.textContent='scan failed: '+e.message;
+  }finally{
+    clearInterval(poll);
+    btn.disabled=false;
+  }
+});
+
+document.getElementById('reset') && document.getElementById('reset').addEventListener('click', async function(){
+  try{
+    await post('/reset',{});
+    report=null; agentReport=null; session=null; applied={};
+    document.getElementById('session-status').textContent='Session cleared.';
+    document.getElementById('scan-btn').disabled=true;
+    document.getElementById('upload-status').textContent='';
+    render();
+  }catch(e){
+    document.getElementById('upload-status').textContent='reset failed: '+e.message;
+  }
+});
+
 fetch('/report.json',{headers:{'Accept':'application/json'}})
   .then(r=>{if(!r.ok)throw new Error('status '+r.status);return r.json();})
   .then(j=>{report=j; render();})
@@ -366,6 +835,11 @@ fetch('/report.json',{headers:{'Accept':'application/json'}})
       '<span class="error">Failed to load report: '+esc(e.message)+'</span>';
     document.getElementById('ai-note').innerHTML='';
   });
+
+// Load session snapshot to enable/disable controls.
+fetch('/snapshot',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  .then(r=>r.json()).then(j=>{session=j; render();})
+  .catch(()=>{ /* read-only server: no session */ });
 </script>
 </body>
 </html>

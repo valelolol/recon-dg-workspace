@@ -818,11 +818,26 @@ def build_remediation_plan(scan: ScanResult) -> dict[str, Any]:
     ``None``; only scheme types and vector strings are preserved), and a plain
     recommended action.
 
+    The plan also carries ``packages`` — a package-level summary, one entry per
+    package.  For each package the target version is the *smallest stable*
+    scanner-provided fixed version (git-SHAs dropped) that addresses *all* of
+    the package's advisories — i.e. the highest clean fixed version, since the
+    clean set is the union of the package's fix versions; if that version is a
+    pre-release, no stable version resolves everything and the target is left
+    ``None``.  This is the same computation the ``propose`` step uses, exposed
+    here so the dashboard shows a consistent per-package recommendation rather
+    than only the first advisory's fixed version.
+
     This is a pure function: it edits no manifests, installs no packages,
     performs no network I/O, and never computes or implies a numeric CVSS
     score or a high/low category.
     """
+    # Local import: src.remediation imports build_remediation_plan, so a
+    # top-level import here would be circular.
+    from src.remediation import clean_fixed_versions, max_version
+
     items: list[dict[str, Any]] = []
+    by_pkg: dict[str, dict[str, Any]] = {}
     for f in scan.findings:
         items.append({
             "vulnerability_id": f.vulnerability_id,
@@ -839,9 +854,80 @@ def build_remediation_plan(scan: ScanResult) -> dict[str, Any]:
             "severity_vectors": list(f.severity_vectors),
             "recommended_action": _plan_action(f),
         })
+        # Aggregate per-package evidence (clean fixed versions across all of
+        # the package's advisories) to derive a package-level target.
+        entry = by_pkg.setdefault(
+            f.package_name,
+            {
+                "package_name": f.package_name,
+                "installed_version": f.version,
+                "ecosystem": f.ecosystem,
+                "advisories": [],
+                "clean": [],
+            },
+        )
+        entry["advisories"].append(f.vulnerability_id)
+        entry["clean"].extend(clean_fixed_versions(f.fixed_versions))
+
+    packages: list[dict[str, Any]] = []
+    for name in sorted(by_pkg):
+        entry = by_pkg[name]
+        clean: list = []
+        seen: set = set()
+        for v in entry["clean"]:
+            if v not in seen:
+                seen.add(v)
+                clean.append(v)
+        clean_max = max_version(clean)
+        # The clean set is exactly the union of the package's fix versions, so
+        # its highest member is the *smallest* version that addresses every
+        # advisory.  If that version is a pre-release, no stable scanner-provided
+        # version resolves all of them, so we assert no target (no invention).
+        target = clean_max
+        if target is not None:
+            try:
+                from packaging.version import Version
+                if Version(target).is_prerelease:
+                    target = None
+            except Exception:
+                pass
+        advisories = entry["advisories"]
+        if target is not None:
+            action = (
+                f"Upgrade {name} from {entry['installed_version']} to at least "
+                f"{target} (the smallest scanner-provided stable version that "
+                f"addresses all {len(advisories)} advisory(ies) for this package)."
+            )
+        elif clean:
+            action = (
+                f"No stable scanner-provided version resolves all "
+                f"{len(advisories)} advisory(ies) for {name}@{entry['installed_version']} "
+                f"(highest reported fixed version: {clean_max}); a specific stable "
+                f"target cannot be asserted without a stable scanner-provided "
+                f"fixed version."
+            )
+        else:
+            action = (
+                f"No clean scanner-provided fixed version was reported for "
+                f"{name}@{entry['installed_version']} (advisories: "
+                f"{', '.join(advisories) or 'none'}); a specific target version "
+                f"cannot be asserted without a scanner-provided fixed version."
+            )
+        packages.append({
+            "package_name": name,
+            "installed_version": entry["installed_version"],
+            "ecosystem": entry["ecosystem"],
+            "advisories": advisories,
+            "affected_count": len(advisories),
+            "fixed_versions": clean,
+            "target_version": target,
+            "has_fixed_version": bool(clean),
+            "recommended_action": action,
+        })
     return {
         "findings_count": len(items),
         "items": items,
+        "packages": packages,
     }
 
 
