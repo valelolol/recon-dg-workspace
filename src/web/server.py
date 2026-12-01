@@ -6,7 +6,8 @@ it serves the self-contained ``src/web/dashboard.html`` page, a
 the additive ``ai_explanations`` field, if it was added) as JSON, and a small
 POST API that runs the interactive demo flow on the server side:
 
-    POST /upload   — store an uploaded lockfile (+ optional manifest)
+    POST /upload   — store an uploaded project ZIP (primary path) or a
+                     lockfile (+ optional manifest, advanced path)
     POST /scan     — run OSV-Scanner on the uploaded lockfile, build the report
     POST /analyze  — run the bounded agent investigation on the last scan
     POST /propose  — list the bounded per-package remediation proposals
@@ -67,9 +68,10 @@ from src.web.workshop import Workshop, WorkshopError, WorkshopStateError
 logger = logging.getLogger(__name__)
 
 
-# Maximum request body size for the POST endpoints (10 MB): keeps the stdlib
-# server from buffering unbounded uploads while comfortably covering lockfiles.
-_MAX_BODY_BYTES = 10 * 1024 * 1024
+# Maximum request body size for the POST endpoints (25 MB): keeps the stdlib
+# server from buffering unbounded uploads while comfortably covering project
+# ZIP uploads (base64 inflates the on-wire size by ~33%).
+_MAX_BODY_BYTES = 25 * 1024 * 1024
 
 
 def _resolve_report_path(report_arg: Optional[str]) -> str:
@@ -195,12 +197,18 @@ class _ReportHandler(BaseHTTPRequestHandler):
             return
         try:
             if path == "/upload":
-                self._send_json(200, self.workshop.upload(
-                    lockfile_name=body.get("lockfile_name"),
-                    lockfile_b64=body.get("lockfile_b64"),
-                    manifest_name=body.get("manifest_name"),
-                    manifest_b64=body.get("manifest_b64"),
-                ))
+                if body.get("zip_b64"):
+                    self._send_json(200, self.workshop.upload_zip(
+                        zip_b64=body.get("zip_b64"),
+                        zip_name=body.get("zip_name"),
+                    ))
+                else:
+                    self._send_json(200, self.workshop.upload(
+                        lockfile_name=body.get("lockfile_name"),
+                        lockfile_b64=body.get("lockfile_b64"),
+                        manifest_name=body.get("manifest_name"),
+                        manifest_b64=body.get("manifest_b64"),
+                    ))
             elif path == "/scan":
                 self._send_json(200, self.workshop.scan())
             elif path == "/analyze":

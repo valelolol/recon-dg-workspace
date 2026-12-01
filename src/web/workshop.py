@@ -3,7 +3,7 @@
 This module turns the read-only dashboard into a *working* dashboard for the
 December demo flow:
 
-    upload lockfile (+ optional manifest)  ->  scan  ->  report
+    upload project ZIP (or lockfile + manifest)  ->  scan  ->  report
     report  ->  "Analyze with agent"  ->  bounded agent investigation
     report  ->  Remediation tab  ->  propose / approve / apply / verify
 
@@ -42,10 +42,14 @@ monkeypatched so tests never touch the network.
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
+import zipfile
 from typing import Any, Optional, Union
 
 from src.agent.agent import Agent, build_remediation_plan, verify_remediation
@@ -79,6 +83,11 @@ class WorkshopStateError(WorkshopError):
     failures: the user supplied a missing/malformed lockfile, called scan before
     upload, or attempted to apply without a matching approval.
     """
+
+
+# Limits for ZIP uploads (safety of the isolated working copy).
+_MAX_ZIP_ENTRIES = 10_000
+_MAX_ZIP_UNCOMPRESSED = 50 * 1024 * 1024  # 50 MB after extraction
 
 
 def _decode_b64(text: Optional[str]) -> str:
@@ -121,6 +130,10 @@ class Workshop:
         self.scan_result: Optional[ScanResult] = None
         self.report: Optional[dict] = None
         self.agent_report: Optional[dict] = None
+        # SHA-256 of the lockfile content that the current scan_result was
+        # produced from (None until the first scan). A re-upload keeps the
+        # scan only when the lockfile is byte-identical to the one scanned.
+        self._scan_lockfile_hash: Optional[str] = None
         # Human-readable step label for the dashboard (pollable via /progress).
         self.progress: str = ""
 
@@ -157,6 +170,16 @@ class Workshop:
             self.manifest = self._write(manifest_name, manifest_text)
             self.manifest_name = manifest_name
 
+        # A new upload is a new session: any report / analysis derived from
+        # a previous upload must not be shown (no stale data). The scan
+        # stays valid only for the lockfile it scanned — re-uploading the
+        # same lockfile keeps the baseline; a different lockfile invalidates
+        # it.
+        if self.scan_result is not None:
+            new_hash = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
+            if new_hash != self._scan_lockfile_hash:
+                self._clear_scan_state()
+
         return {
             "lockfile": self.lockfile,
             "manifest": self.manifest,
@@ -175,6 +198,171 @@ class Workshop:
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(text)
         return path
+
+    def upload_zip(self, zip_b64: Optional[str],
+                   zip_name: Optional[str] = None) -> dict:
+        """Safely extract an uploaded project ZIP into an isolated working copy.
+
+        The archive is validated entry-by-entry before anything is written:
+        no symlinks or special files, no absolute or ``..`` (path traversal)
+        entries, bounded entry count and bounded uncompressed size. The
+        extracted project becomes the new working copy: the old working
+        directory is removed, and any report / analysis derived from a
+        previous upload is cleared, so the session never shows stale data.
+
+        Dependency files in the extracted project are identified (``uv.lock``
+        lockfile, ``pyproject.toml`` manifest, other dependency files).
+        Anything missing is reported with a plain-language note so the user
+        knows exactly what to do next.
+
+        Returns a summary dict (``found`` / ``missing`` / ``ready`` /
+        ``notes``). Raises :class:`WorkshopStateError` when the archive is
+        missing, malformed, or contains unsafe entries.
+        """
+        if zip_b64 is None or not str(zip_b64).strip():
+            raise WorkshopStateError("a ZIP archive is required")
+        try:
+            raw = base64.b64decode(zip_b64, validate=True)
+        except Exception as exc:
+            raise WorkshopStateError("file content is not valid base64") from exc
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw))
+        except Exception as exc:
+            raise WorkshopStateError("file is not a valid ZIP archive") from exc
+
+        with zf:
+            infos = zf.infolist()
+            if not infos:
+                raise WorkshopStateError("ZIP archive contains no files")
+            if len(infos) > _MAX_ZIP_ENTRIES:
+                raise WorkshopStateError(
+                    "ZIP archive has too many entries (%d)" % len(infos))
+            total = 0
+            for info in infos:
+                total += info.file_size
+                # Only regular files and directories are allowed; reject
+                # symlinks, devices, sockets, and FIFOs (external_attr carries
+                # the Unix mode in the high bits; 0 means unknown and is
+                # treated as a regular file).
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode in (0o120000, 0o020000, 0o060000, 0o140000, 0o010000):
+                    raise WorkshopStateError(
+                        "ZIP contains an unsupported file type: %s" % info.filename)
+                name = info.filename
+                if os.path.isabs(name) or name.startswith("/"):
+                    raise WorkshopStateError(
+                        "ZIP contains an absolute path: %s" % name)
+                norm = os.path.normpath(name)
+                if norm.startswith("..") or norm.startswith("/"):
+                    raise WorkshopStateError(
+                        "ZIP contains a path traversal entry: %s" % name)
+            if total > _MAX_ZIP_UNCOMPRESSED:
+                raise WorkshopStateError(
+                    "ZIP archive is too large after extraction (>%d bytes)"
+                    % _MAX_ZIP_UNCOMPRESSED)
+            dest = tempfile.mkdtemp(prefix="recon-dg-zip-")
+            zf.extractall(dest)
+
+        # Determine the project root: a typical project ZIP has exactly one
+        # top-level directory (which becomes the working root); a flat ZIP
+        # (files at the archive root) uses the extraction directory itself.
+        tops = {n.split("/")[0] for n in (i.filename for i in infos) if n}
+        if len(tops) == 1 and any(i.is_dir() for i in infos):
+            root = os.path.join(dest, next(iter(tops)))
+        else:
+            root = dest
+
+        # The new working copy replaces the old one (both live in the system
+        # temp dir; the old one is removed so nothing accumulates).
+        old_workdir = self.workdir
+        self.workdir = root
+        shutil.rmtree(old_workdir, ignore_errors=True)
+
+        # Identify the dependency files in the extracted project.
+        lockfile, manifest, others = self._find_dependency_files(root)
+        self.lockfile = lockfile
+        self.lockfile_name = os.path.basename(lockfile) if lockfile else ""
+        self.manifest = manifest
+        self.manifest_name = os.path.basename(manifest) if manifest else ""
+
+        # A new project is a new session: clear anything derived from the
+        # previous upload so no stale report data is shown.
+        self._clear_scan_state()
+
+        notes = []
+        missing = []
+        if lockfile is None:
+            missing.append("lockfile")
+            notes.append(
+                "No lockfile (uv.lock) found in the uploaded project. The OSV "
+                "scan needs a lockfile: generate one in the project (e.g. "
+                "`uv lock`) and re-upload, or use the advanced path to upload "
+                "the lockfile directly.")
+        if manifest is None:
+            missing.append("manifest")
+            notes.append(
+                "No manifest (pyproject.toml) found in the uploaded project. "
+                "Applying remediation needs a manifest (it pins the package "
+                "versions): re-upload with a manifest, or use the advanced "
+                "path to upload the manifest directly.")
+        if others:
+            notes.append(
+                "Other dependency files found (not used by this flow): "
+                + ", ".join(others))
+
+        return {
+            "status": "uploaded",
+            "zip_name": zip_name,
+            "project_root": self.workdir,
+            "lockfile": self.lockfile,
+            "manifest": self.manifest,
+            "lockfile_name": self.lockfile_name,
+            "manifest_name": self.manifest_name,
+            "found": {
+                "lockfile": self.lockfile_name or None,
+                "manifest": self.manifest_name or None,
+                "other": others,
+            },
+            "missing": missing,
+            "ready": lockfile is not None and manifest is not None,
+            "notes": notes,
+        }
+
+    def _find_dependency_files(self, root: str):
+        """Find the lockfile (uv.lock), manifest (pyproject.toml) and other
+        dependency files in an extracted project (recursive; root-level files
+        are found first). Returns ``(lockfile, manifest, other_relative)``."""
+        lockfile = None
+        manifest = None
+        others = []
+        known_other = (
+            "requirements.txt", "requirements-dev.txt", "requirements-in.txt",
+            "Pipfile", "Pipfile.lock", "package.json", "package-lock.json",
+            "poetry.lock",
+        )
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in sorted(filenames):
+                if fn == "uv.lock" and lockfile is None:
+                    lockfile = os.path.join(dirpath, fn)
+                elif fn == "pyproject.toml" and manifest is None:
+                    manifest = os.path.join(dirpath, fn)
+                elif fn in known_other:
+                    others.append(os.path.relpath(os.path.join(dirpath, fn), root))
+        return lockfile, manifest, others
+
+    def _clear_scan_state(self) -> None:
+        """Clear everything derived from a previous scan / analysis.
+
+        A new upload must never show stale report data: the session is a
+        working copy for a single project, so any earlier scan, report, and
+        agent analysis are discarded.
+        """
+        self.baseline_osv = None
+        self.scan_result = None
+        self.report = None
+        self.agent_report = None
+        self.progress = ""
+        self._scan_lockfile_hash = None
 
     # ------------------------------------------------------------------
     # Scan
@@ -212,6 +400,8 @@ class Workshop:
         # touches findings / remediation / verification / PHEI.
         add_explanations(self.report, use_model=self.use_model)
         self.scan_result = normalize_scan(osv_json)
+        self._scan_lockfile_hash = hashlib.sha256(
+            self._read(self.lockfile).encode("utf-8")).hexdigest()
         self.progress = "scan complete"
         return self.report
 
@@ -354,6 +544,7 @@ class Workshop:
                     proposal["target_version"])
             except RemediationError as exc:
                 raise WorkshopError(str(exc)) from exc
+        self.progress = "applying changes…"
         self._write(os.path.basename(self.manifest), new_text)
 
         # Regenerate the lockfile (package-manager-native). Best-effort: if the
@@ -362,10 +553,11 @@ class Workshop:
         lockregenerated = False
         if self.lockfile is not None and os.path.exists(self.lockfile):
             self._write(os.path.basename(self.lockfile) + ".orig", self._read(self.lockfile))
+            self.progress = "regenerating lockfile (uv lock)…"
             proc = subprocess.run(
                 ["uv", "lock"],
                 capture_output=True, text=True,
-                cwd=self.workdir,
+                cwd=os.path.dirname(self.manifest),
             )
             if proc.returncode != 0:
                 raise WorkshopError(
@@ -376,6 +568,7 @@ class Workshop:
         else:
             lockregenerated = False
 
+        self.progress = "apply complete"
         if len(packages) == 1:
             proposal = proposals[0]
             return {
@@ -454,6 +647,11 @@ class Workshop:
         self.report = None
         self.agent_report = None
         self.progress = ""
+        self._scan_lockfile_hash = None
+        # Remove the working copy and start a fresh one: the session is
+        # truly blank (no leftover files in the isolated working copy).
+        shutil.rmtree(self.workdir, ignore_errors=True)
+        self.workdir = tempfile.mkdtemp(prefix="recon-dg-workshop-")
 
     def snapshot(self) -> dict:
         """A small, serialisable summary of the current session state (for the

@@ -1096,9 +1096,9 @@ class DashboardHtmlTests(unittest.TestCase):
         # A blank (pre-scan / reset) report renders the empty state while
         # keeping the session controls (no full-app wipe).
         self.assertIn("if(!report || !Object.keys(report).length){", self.html)
-        self.assertIn("No scan yet — upload a lockfile and run a scan to begin.",
+        self.assertIn("No scan yet — upload a project ZIP and run a scan to begin.",
                       self.html)
-        self.assertIn("No findings yet. Upload a lockfile, then run a scan "
+        self.assertIn("No findings yet. Upload a project ZIP, then run a scan "
                       "to populate this section.", self.html)
         # The session controls must survive render() on the blank path.
         self.assertIn("renderSession();", self.html)

@@ -124,6 +124,9 @@
     padding:2px 8px;font-size:.8rem;color:var(--muted)}
   .chips .chip.pk{color:var(--text);background:#151c26;border-color:#2f4560}
   .legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px}
+  .next-action{margin-top:10px;padding:10px 12px;border:1px solid var(--edge);
+    border-left:3px solid var(--accent);border-radius:8px;font-size:.85rem;
+    color:var(--text)}
 </style>
 </head>
 <body>
@@ -140,16 +143,27 @@
     <section class="session" id="session">
       <div class="head">
         <span class="k">Session</span>
-        <span class="note" id="session-status">No lockfile uploaded yet.</span>
+        <span class="note" id="session-status">No project uploaded yet.</span>
       </div>
       <div class="upload-row" id="session-actions">
-        <label>Lockfile <input type="file" id="lockfile-file" accept=".lock,.txt,.toml"></label>
-        <label>Manifest (optional) <input type="file" id="manifest-file" accept=".toml"></label>
-        <button class="act" id="upload-btn">Upload</button>
+        <label>Project ZIP <input type="file" id="zip-file" accept=".zip"></label>
+        <button class="act" id="upload-btn">Upload project</button>
         <button class="act" id="scan-btn" disabled>Run scan</button>
         <button class="act" id="reset">Reset session</button>
       </div>
       <p class="note" id="upload-status"></p>
+      <div class="next-action" id="next-action" style="display:none"></div>
+      <details class="advanced" id="advanced-upload">
+        <summary>Advanced: upload the lockfile + manifest directly</summary>
+        <div class="upload-row">
+          <label>Lockfile <input type="file" id="lockfile-file" accept=".lock,.txt,.toml"></label>
+          <label>Manifest (optional) <input type="file" id="manifest-file" accept=".toml"></label>
+          <button class="act" id="upload-advanced-btn">Upload files</button>
+        </div>
+        <p class="note">Use this path when you do not have the project as a ZIP:
+          the lockfile (uv.lock) is required for the scan; the manifest
+          (pyproject.toml) is required to apply remediation.</p>
+      </details>
     </section>
 
     <div class="section" id="summary"></div>
@@ -157,7 +171,7 @@
       <div id="risk-topology"></div>
       <div id="agent-panel"></div>
     </div>
-    <div class="section" id="findings">
+    <div class="section">
       <div class="upload-row">
         <label for="package-search">Search packages:</label>
         <input type="search" id="package-search"
@@ -172,6 +186,7 @@
         </select>
       </div>
     </div>
+    <div class="section" id="findings"></div>
   </div>
 
   <div class="tabpanel" id="tab-remediation">
@@ -274,17 +289,20 @@ function render(){
   const topo=document.getElementById('risk-topology');
   const fsec=document.getElementById('findings');
   const sub=document.getElementById('subtitle');
+  // Normalize a null report (e.g. after Reset) so the render helpers never
+  // dereference it; the blank-state branch below handles the empty case.
+  if(!report) report={};
   // Blank state (no scan yet, or report cleared by Reset): keep the static
   // session UI intact and show a clean "nothing scanned yet" state in the
   // dynamic areas. Do NOT wipe the whole app (that would destroy the session
   // controls on Reset).
   if(!report || !Object.keys(report).length){
-    sub.textContent='No scan yet — upload a lockfile and run a scan to begin.';
+    sub.textContent='No scan yet — upload a project ZIP and run a scan to begin.';
     summary.innerHTML='';
     topo.innerHTML='';
     fsec.innerHTML='';
     fsec.appendChild(textEl('h2',null,'Findings (0)'));
-    fsec.appendChild(textEl('p',['class','note'],'No findings yet. Upload a lockfile, then run a scan to populate this section.'));
+    fsec.appendChild(textEl('p',['class','note'],'No findings yet. Upload a project ZIP, then run a scan to populate this section.'));
     renderRemediation();
     renderVerification();
     renderAgent();
@@ -373,9 +391,9 @@ function render(){
   top.appendChild(tnote);
 
   // Findings (grouped by severity; every finding is rendered)
-  const findingsHeading=textEl('h2',null,'Findings ('+(report.findings||[]).length+')');
-  fsec.appendChild(findingsHeading);
   renderFindings();
+  const findingsHeading=textEl('h2',null,'Findings ('+(report.findings||[]).length+')');
+  fsec.insertBefore(findingsHeading, fsec.firstChild);
 
   renderRemediation();
   renderVerification();
@@ -580,6 +598,8 @@ function renderRemediationActions(actions, package, items){
     actions.appendChild(status);
     applyBtn.addEventListener('click',()=>{
       applyBtn.disabled=true;
+      status.textContent='applying…';
+      const stopPoll=startProgressPoll(status);
       post('/apply',{package:package,target_version:proposal.target_version,approval:approvalInput.value.trim()})
         .then(res=>{
           applied[package]={status:res.status,target:proposal.target_version,diff:res.diff};
@@ -588,12 +608,25 @@ function renderRemediationActions(actions, package, items){
           row.appendChild(verifyBtn);
           verifyBtn.addEventListener('click',()=>{
             verifyBtn.disabled=true;
+            const vStatus=el('div',['class','note']);
+            row.appendChild(vStatus);
+            const stopVerifyPoll=startProgressPoll(vStatus);
             post('/verify',{})
-              .then(vres=>{ report=vres; render(); renderSession(); })
-              .catch(e=>{ status.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
+              .then(vres=>{
+                stopVerifyPoll();
+                report=vres;
+                const vstatus=(vres.remediation&&vres.remediation.verification)?vres.remediation.verification.status:'';
+                showNextAction(vstatus==='verified'
+                  ? 'Reset for a new project.'
+                  : 'Review the remaining findings, apply more fixes, or reset.');
+                render();
+              })
+              .catch(e=>{ stopVerifyPoll(); vStatus.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
           });
+          stopPoll();
+          showNextAction('Verify the changes.');
         })
-        .catch(e=>{ status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
+        .catch(e=>{ stopPoll(); status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
     });
   }).catch(e=>{ statusEl.textContent='could not propose: '+e.message; });
 }
@@ -652,6 +685,8 @@ function renderBatchApply(packages, section){
   applyBtn.addEventListener('click',()=>{
     applyBtn.disabled=true;
     const selected=checks.filter(c=>c.cb.checked);
+    status.textContent='applying…';
+    const stopPoll=startProgressPoll(status);
     post('/apply',{packages:selected.map(c=>c.name),approval:approvalInput.value.trim()})
       .then(res=>{
         selected.forEach(c=>{ applied[c.name]={status:res.status,target:c.target,diff:res.diff}; });
@@ -659,15 +694,28 @@ function renderBatchApply(packages, section){
         const verifyBtn=el('button',['class','act ok'],'Verify');
         applyBtn.parentNode.insertBefore(verifyBtn, applyBtn);
         verifyBtn.disabled=true;
+        const vStatus=el('div',['class','note']);
+        wrap.appendChild(vStatus);
         verifyBtn.addEventListener('click',()=>{
           verifyBtn.disabled=true;
+          const stopVerifyPoll=startProgressPoll(vStatus);
           post('/verify',{})
-            .then(vres=>{ report=vres; render(); renderSession(); })
-            .catch(e=>{ status.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
+            .then(vres=>{
+              stopVerifyPoll();
+              report=vres;
+              const vstatus=(vres.remediation&&vres.remediation.verification)?vres.remediation.verification.status:'';
+              showNextAction(vstatus==='verified'
+                ? 'Reset for a new project.'
+                : 'Review the remaining findings, apply more fixes, or reset.');
+              render();
+            })
+            .catch(e=>{ stopVerifyPoll(); vStatus.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
         });
+        stopPoll();
+        showNextAction('Verify the changes.');
         applyBtn.remove();
       })
-      .catch(e=>{ status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
+      .catch(e=>{ stopPoll(); status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
   });
   section.appendChild(wrap);
 }
@@ -751,7 +799,11 @@ function renderAgent(){
       btn.addEventListener('click',()=>{
         btn.disabled=true;
         post('/analyze',{})
-          .then(res=>{ agentReport=res; renderAgent(); })
+          .then(res=>{
+            agentReport=res;
+            renderAgent();
+            showNextAction('Review the remediation plan in the Remediation tab, then approve and apply changes.');
+          })
           .catch(e=>{ btn.disabled=false;
             panel.appendChild(textEl('div',['class','note error'],'analyze failed: '+e.message)); });
       });
@@ -770,7 +822,7 @@ function renderAgent(){
 function renderSession(){
   const statusEl=document.getElementById('session-status');
   if(!session){
-    statusEl.textContent='No lockfile uploaded yet.';
+    statusEl.textContent='No project uploaded yet.';
     document.getElementById('scan-btn').disabled=true;
     return;
   }
@@ -780,8 +832,38 @@ function renderSession(){
   if(s.has_manifest) parts.push('manifest: uploaded');
   if(s.has_scan) parts.push('scanned');
   if(s.has_agent) parts.push('analyzed');
-  statusEl.textContent=parts.length?parts.join(' · '):'no lockfile uploaded yet.';
+  statusEl.textContent=parts.length?parts.join(' · '):'No project uploaded yet.';
   document.getElementById('scan-btn').disabled = !s.has_lockfile;
+}
+
+// Show a "next action" banner (hidden when empty) so the user always knows
+// what to do after each step.
+function showNextAction(msg){
+  const na=document.getElementById('next-action');
+  if(!na) return;
+  if(!msg){ na.style.display='none'; return; }
+  na.textContent='Next: '+msg;
+  na.style.display='block';
+}
+
+// Refresh the session snapshot from the server so the UI reflects the current
+// step (has_lockfile / has_manifest / has_scan / has_agent).
+async function refreshSession(){
+  try{
+    const r=await fetch('/snapshot',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    if(r.ok) session=await r.json();
+  }catch(e){ /* keep the last known session */ }
+}
+
+// Poll /progress every 800 ms and show the server's current step label in the
+// given status element. Returns a function that stops the polling.
+function startProgressPoll(statusEl){
+  const poll=setInterval(()=>{
+    fetch('/progress').then(r=>{ if(r.ok) return r.json(); return null; })
+      .then(j=>{ if(j && j.progress) statusEl.textContent=j.progress; })
+      .catch(()=>{});
+  }, 800);
+  return ()=>clearInterval(poll);
 }
 
 // ---- HTTP helpers ----
@@ -816,10 +898,42 @@ function fileToB64(file){
   });
 }
 
+async function uploadZip(){
+  const file=document.getElementById('zip-file').files[0];
+  const statusEl=document.getElementById('upload-status');
+  if(!file){ statusEl.textContent='select a project ZIP first.'; return; }
+  statusEl.textContent='uploading project…';
+  try{
+    const zip_b64=await fileToB64(file);
+    const res=await post('/upload',{zip_b64:zip_b64, zip_name:file.name});
+    statusEl.textContent='uploaded '+res.zip_name;
+    if(res.missing&&res.missing.length){
+      statusEl.textContent+=' — missing: '+res.missing.join(', ');
+    }
+    (res.notes||[]).forEach(n=>{
+      const p=document.createElement('p');
+      p.className='note';
+      p.textContent=n;
+      statusEl.parentNode.insertBefore(p, statusEl.nextSibling);
+    });
+    await refreshSession();
+    render();
+    document.getElementById('scan-btn').disabled=!res.lockfile;
+    if(res.lockfile){
+      showNextAction('Run the scan to collect findings.');
+    } else {
+      showNextAction('');
+    }
+  }catch(e){
+    statusEl.textContent='upload failed: '+e.message;
+  }
+}
+
 async function uploadAndSave(){
   const lf=document.getElementById('lockfile-file').files[0];
   const mf=document.getElementById('manifest-file').files[0];
   const statusEl=document.getElementById('upload-status');
+  if(!lf){ statusEl.textContent='select a lockfile first.'; return; }
   statusEl.textContent='uploading…';
   try{
     const lockfile_b64 = lf ? await fileToB64(lf) : null;
@@ -831,38 +945,40 @@ async function uploadAndSave(){
       manifest_b64: manifest_b64,
     });
     statusEl.textContent='uploaded '+ (res.lockfile_name||'lockfile') + (res.manifest_name?' + '+res.manifest_name:'');
+    await refreshSession();
+    render();
     document.getElementById('scan-btn').disabled=false;
+    if(res.manifest_name){
+      showNextAction('Run the scan to collect findings.');
+    } else {
+      showNextAction('Run the scan to collect findings. (No manifest: applying remediation needs a manifest — add one via this advanced path.)');
+    }
   }catch(e){
     statusEl.textContent='upload failed: '+e.message;
   }
 }
 
-document.getElementById('upload-btn').addEventListener('click', uploadAndSave);
+document.getElementById('upload-btn').addEventListener('click', uploadZip);
+document.getElementById('upload-advanced-btn').addEventListener('click', uploadAndSave);
 document.getElementById('scan-btn').addEventListener('click', async function(){
   const btn=this;
   btn.disabled=true;
   const statusEl=document.getElementById('upload-status');
   statusEl.textContent='running scan…';
-  // Poll the server for the current step label while the scan runs.
-  const poll=setInterval(()=>{
-    fetch('/progress').then(r=>{
-      if(r.ok) return r.json();
-      return null;
-    }).then(j=>{
-      if(j && j.progress) statusEl.textContent=j.progress;
-    }).catch(()=>{});
-  }, 800);
+  const stopPoll=startProgressPoll(statusEl);
   try{
     const res=await post('/scan',{});
     report=res;
     agentReport=null;
     applied={};
+    await refreshSession();
     render();
     statusEl.textContent='scan complete: '+(res.findings_count||0)+' findings.';
+    showNextAction('Analyze the findings with the agent.');
   }catch(e){
     statusEl.textContent='scan failed: '+e.message;
   }finally{
-    clearInterval(poll);
+    stopPoll();
     btn.disabled=false;
   }
 });
@@ -874,6 +990,7 @@ document.getElementById('reset') && document.getElementById('reset').addEventLis
     document.getElementById('session-status').textContent='Session cleared.';
     document.getElementById('scan-btn').disabled=true;
     document.getElementById('upload-status').textContent='';
+    showNextAction('');
     render();
   }catch(e){
     document.getElementById('upload-status').textContent='reset failed: '+e.message;
