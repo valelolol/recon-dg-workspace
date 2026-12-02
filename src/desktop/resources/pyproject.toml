@@ -1,0 +1,15 @@
+[project]
+name = "controlled-project"
+version = "0.1.0"
+description = "RECON-DG controlled project: a small, fully resolved dependency tree with known CVEs, used to exercise the scan -> graph -> report -> dashboard flow."
+requires-python = ">=3.11"
+dependencies = [
+    # Old versions pinned on purpose: each has known, scanner-verified CVEs.
+    "PyYAML==5.1",
+    "requests==2.28.0",
+    "urllib3==1.21.1",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"

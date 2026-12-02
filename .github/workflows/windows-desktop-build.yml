@@ -1,0 +1,78 @@
+name: Windows Desktop Build
+
+# Builds the RECON-DG Windows desktop executable (a double-click launcher for the
+# interactive dashboard) on a Windows runner, runs the self-test against both the
+# source tree and the frozen executable, and publishes the executable as a
+# downloadable artifact. This is the only path that can prove the Windows
+# executable actually works — the Linux CI does not verify the .exe.
+on:
+  push:
+    branches: [ feat/interactive-demo ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Windows executable
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+          pip install pyinstaller pywebview
+
+      - name: Lint new desktop code with ruff
+        # Scope to src/desktop/: the rest of the tree has pre-existing lint
+        # findings that are out of scope for this packaging task, and the whole
+        # repo is linted by the main CI (on main / PRs), not here.
+        run: ruff check src/desktop/
+
+      - name: Self-test (source tree, provisions tools)
+        # Runs the interactive flow against the source tree. The app auto-
+        # provisions the pinned OSV-Scanner and uv into %LOCALAPPDATA%, then runs
+        # a real scan. --require-scan fails the step if the scan did not run.
+        run: python -m src.desktop --self-test --require-scan --port 8137
+
+      - name: Build executable (PyInstaller, one-file, windowed)
+        run: |
+          pyinstaller --onefile --windowed --name RECON-DG ^
+            --add-data "src/web/dashboard.html;src/web" ^
+            --add-data "src/desktop/resources;resources" ^
+            --collect-all webview ^
+            src/desktop/app.py
+
+      - name: Show built artifact
+        run: |
+          Get-ChildItem dist\RECON-DG.exe | Format-List FullName, Length
+
+      - name: Verify frozen executable (--version)
+        run: .\dist\RECON-DG.exe --version
+
+      - name: Verify frozen executable (self-test, requires scan)
+        # Reuses the tools provisioned by the source self-test (same user data
+        # dir), then runs the full scan against the frozen binary.
+        run: .\dist\RECON-DG.exe --self-test --require-scan --port 8138
+
+      - name: Show frozen self-test log
+        # The --windowed build does not print to the CI console, so the self-test
+        # output only reaches the log file. Show it so failures are diagnosable.
+        if: always()
+        run: |
+          $log = "$env:LOCALAPPDATA\recon-dg\recon-dg.log"
+          if (Test-Path $log) { Get-Content $log -Tail 40 } else { Write-Warning "No log file found at $log" }
+
+      - name: Upload executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: recon-dg-windows-desktop
+          path: dist/
+          if-no-files-found: error
