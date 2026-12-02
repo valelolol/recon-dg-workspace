@@ -15,6 +15,7 @@ itself:
 """
 
 import base64
+import io
 import json
 import os
 import tempfile
@@ -22,6 +23,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from unittest import mock
 
 import src.web.server
@@ -297,6 +299,93 @@ class WorkshopUploadTests(unittest.TestCase):
         self.assertIsNone(self.w.manifest)
         self.assertEqual(self.w.progress, "")
         self.assertFalse(self.w.snapshot()["has_lockfile"])
+
+    def _zip_bytes(self, nested, with_dir_entry):
+        """Build an in-memory ZIP of the lockfile + manifest.
+
+        ``nested`` puts the files under a single top-level directory;
+        ``with_dir_entry`` additionally records an explicit directory entry.
+        The combination ``nested and not with_dir_entry`` is the layout that
+        many ZIP tools produce and that previously broke the scan.
+        """
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            if nested:
+                if with_dir_entry:
+                    zf.writestr("controlled-project/", "")
+                zf.writestr("controlled-project/uv.lock", LOCKFILE_TEXT)
+                zf.writestr("controlled-project/pyproject.toml", MANIFEST_TEXT)
+            else:
+                zf.writestr("uv.lock", LOCKFILE_TEXT)
+                zf.writestr("pyproject.toml", MANIFEST_TEXT)
+        return buf.getvalue()
+
+    def _zip_b64(self, nested, with_dir_entry):
+        """Base64-encode an in-memory ZIP (the payload is binary, so the
+        string-oriented ``b64`` helper is not applicable here)."""
+        return base64.b64encode(
+            self._zip_bytes(nested, with_dir_entry)).decode("ascii")
+
+    def test_upload_zip_nested_without_dir_entry_reroots_workdir(self):
+        # The regression case: a project nested one level deep in the ZIP,
+        # with no explicit directory entry. The old root-detection required a
+        # directory entry and fell back to the extraction root, leaving the
+        # manifest one level too deep for osv-scanner ("no package sources
+        # found") -> 500. The working copy must be re-rooted to the directory
+        # that actually holds the dependency files.
+        res = self.w.upload_zip(self._zip_b64(nested=True,
+                                              with_dir_entry=False),
+                                "project.zip")
+        self.assertTrue(res["ready"])
+        self.assertEqual(res["lockfile_name"], "uv.lock")
+        self.assertEqual(res["manifest_name"], "pyproject.toml")
+        # The invariant that fixes the scan: the manifest and lockfile are at
+        # the top level of the working directory (not one level below it).
+        self.assertEqual(os.path.dirname(res["lockfile"]), self.w.workdir)
+        self.assertEqual(os.path.dirname(res["manifest"]), self.w.workdir)
+        # A scan targets this (correctly re-rooted) working directory.
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON) as mock_scan:
+            self.w.scan()
+        self.assertEqual(mock_scan.call_args[0][0], self.w.workdir)
+
+    def test_upload_zip_nested_with_dir_entry_reroots_workdir(self):
+        # Nested project with an explicit directory entry (the layout that
+        # previously worked) must keep working.
+        res = self.w.upload_zip(self._zip_b64(nested=True,
+                                              with_dir_entry=True),
+                                "project.zip")
+        self.assertTrue(res["ready"])
+        self.assertEqual(os.path.dirname(res["lockfile"]), self.w.workdir)
+        self.assertEqual(os.path.dirname(res["manifest"]), self.w.workdir)
+
+    def test_upload_zip_flat_reroots_to_extraction_root(self):
+        # A flat ZIP (files at the archive root) uses the extraction root
+        # itself as the working directory; the lockfile sits at its top level.
+        res = self.w.upload_zip(self._zip_b64(nested=False,
+                                              with_dir_entry=False),
+                                "project.zip")
+        self.assertTrue(res["ready"])
+        self.assertEqual(os.path.dirname(res["lockfile"]), self.w.workdir)
+        self.assertEqual(os.path.dirname(res["manifest"]), self.w.workdir)
+
+    def test_reset_removes_full_zip_extraction_root(self):
+        # A ZIP upload extracts into an extraction root that contains the
+        # (re-rooted) working copy. Reset must remove the whole extraction
+        # root (so nothing accumulates) and start a fresh working directory.
+        self.w.upload_zip(self._zip_b64(nested=True,
+                                        with_dir_entry=False),
+                          "project.zip")
+        extraction_root = self.w._zip_root
+        self.assertIsNotNone(extraction_root)
+        assert extraction_root is not None  # narrow for the type checker
+        self.assertTrue(os.path.isdir(extraction_root))
+        self.w.reset()
+        self.assertFalse(os.path.exists(extraction_root))
+        self.assertIsNotNone(self.w.workdir)
+        self.assertNotEqual(self.w.workdir, extraction_root)
+        self.assertIsNone(self.w._zip_root)
+
 
 
 class WorkshopScanTests(unittest.TestCase):

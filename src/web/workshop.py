@@ -115,6 +115,10 @@ class Workshop:
     def __init__(self, workdir: Optional[str] = None,
                  use_model: bool = False) -> None:
         self.workdir = workdir or tempfile.mkdtemp(prefix="recon-dg-workshop-")
+        # Top-level temp dir created by the most recent ZIP upload (it
+        # contains the working copy). Used for cleanup so the whole extracted
+        # tree is removed, not just the working sub-directory.
+        self._zip_root: Optional[str] = None
         # Working-copy file paths (None until uploaded).
         self.lockfile: Optional[str] = None
         self.manifest: Optional[str] = None
@@ -266,6 +270,12 @@ class Workshop:
         # Determine the project root: a typical project ZIP has exactly one
         # top-level directory (which becomes the working root); a flat ZIP
         # (files at the archive root) uses the extraction directory itself.
+        # This is only a first guess: the authoritative working root is the
+        # directory that actually contains the dependency files (recomputed
+        # below), because osv-scanner's source mode only recognises manifests
+        # at the scanned directory's top level — a project nested one level
+        # deeper (common when the archive omits its directory entry) would
+        # otherwise fail with "no package sources found".
         tops = {n.split("/")[0] for n in (i.filename for i in infos) if n}
         if len(tops) == 1 and any(i.is_dir() for i in infos):
             root = os.path.join(dest, next(iter(tops)))
@@ -273,13 +283,31 @@ class Workshop:
             root = dest
 
         # The new working copy replaces the old one (both live in the system
-        # temp dir; the old one is removed so nothing accumulates).
-        old_workdir = self.workdir
-        self.workdir = root
-        shutil.rmtree(old_workdir, ignore_errors=True)
+        # temp dir; the old one is removed so nothing accumulates). Remove the
+        # previous extraction root (which contains the old working copy), or,
+        # before the first ZIP upload, the initial working directory.
+        old_zip_root = self._zip_root
+        shutil.rmtree(
+            old_zip_root if old_zip_root is not None else self.workdir,
+            ignore_errors=True,
+        )
 
         # Identify the dependency files in the extracted project.
         lockfile, manifest, others = self._find_dependency_files(root)
+
+        # Re-root the working copy at the directory that holds the dependency
+        # files so the scanner always sees the lockfile (and manifest) at its
+        # top level, regardless of how deeply the project was nested in the
+        # ZIP. When the files are already at the extraction root this is a
+        # no-op and matches the plain lockfile-upload path.
+        if lockfile is not None:
+            self.workdir = os.path.dirname(lockfile)
+        elif manifest is not None:
+            self.workdir = os.path.dirname(manifest)
+        else:
+            self.workdir = root
+        self._zip_root = dest
+
         self.lockfile = lockfile
         self.lockfile_name = os.path.basename(lockfile) if lockfile else ""
         self.manifest = manifest
@@ -651,10 +679,15 @@ class Workshop:
         self.agent_report = None
         self.progress = ""
         self._scan_lockfile_hash = None
-        # Remove the working copy and start a fresh one: the session is
-        # truly blank (no leftover files in the isolated working copy).
-        shutil.rmtree(self.workdir, ignore_errors=True)
+        # Remove the working copy (and, for a ZIP upload, the full extraction
+        # root that contains it) and start a fresh one: the session is truly
+        # blank (no leftover files in the isolated working copy).
+        shutil.rmtree(
+            self._zip_root if self._zip_root is not None else self.workdir,
+            ignore_errors=True,
+        )
         self.workdir = tempfile.mkdtemp(prefix="recon-dg-workshop-")
+        self._zip_root = None
 
     def snapshot(self) -> dict:
         """A small, serialisable summary of the current session state (for the
