@@ -119,7 +119,11 @@ def _run_window(url: str) -> None:
     try:
         import webview
 
-        webview.create_window("RECON-DG", url, title="RECON-DG", resizeable=False)
+        # The title is the first positional argument of webview.create_window;
+        # passing it again as a ``title=`` keyword raises
+        # "got multiple values for argument 'title'". ``resizable`` (with the
+        # "i") is the correct pywebview keyword -- ``resizeable`` is not.
+        webview.create_window("RECON-DG", url, resizable=False)
         webview.start()  # blocks until the window is closed
         return
     except Exception as exc:
