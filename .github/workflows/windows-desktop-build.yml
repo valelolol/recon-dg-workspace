@@ -76,3 +76,25 @@ jobs:
           name: recon-dg-windows-desktop
           path: dist/
           if-no-files-found: error
+
+      - name: "Stage example project (whitelist: pyproject.toml, uv.lock, README.md)"
+        # Only the intended files are staged so the archive is a clean,
+        # self-contained project. Generated scan/report files, caches, and
+        # virtual environments are deliberately excluded.
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE "example-project-stage"
+          Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue
+          $project = Join-Path $stage "controlled-project"
+          New-Item -ItemType Directory -Path $project -Force | Out-Null
+          Copy-Item "examples/controlled-project/pyproject.toml" -Destination $project -Force
+          Copy-Item "examples/controlled-project/uv.lock" -Destination $project -Force
+          Copy-Item "examples/controlled-project/README.md" -Destination $project -Force
+          Compress-Archive -Path $project -DestinationPath "recon-dg-example-project.zip"
+          Get-ChildItem "recon-dg-example-project.zip" | Format-List FullName, Length
+
+      - name: Upload example-project artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: recon-dg-example-project
+          path: recon-dg-example-project.zip
+          if-no-files-found: error

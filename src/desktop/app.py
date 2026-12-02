@@ -9,8 +9,9 @@ so that on Windows a user can double-click a single executable:
 * It locates the two pinned external tools (OSV-Scanner and uv) and, when
   missing, downloads the exact pinned release into the user data directory.
 * It opens the dashboard in an app window via ``python-webview`` (a real,
-  titled window tied to the process), falling back to the default browser when
-  webview is unavailable.
+  resizable, titled window tied to the process). Closing the window stops the
+  backend and exits the app. If the window cannot be opened, an error is
+  reported and the app exits cleanly instead of leaving a dangling server.
 * It persists the optional OpenAI-compatible model endpoint settings (no model
   is bundled; a local llama.cpp / llama-swap server is reached when configured).
 
@@ -109,12 +110,57 @@ def _start_server(host: str, port: int, report_path: str, use_model: bool):
     return server, url
 
 
-def _run_window(url: str) -> None:
+def _build_window_menu(webview) -> list:
+    """Build the app-window menu: Maximize, Full Screen toggle, Restore.
+
+    The menu actions resolve the active window lazily (at click time) via
+    ``webview.active_window()``. The ``Window`` object is only created by
+    ``webview.create_window`` after the menu is constructed, so the window must
+    not be captured up front.
+    """
+
+    def _toggle_fullscreen():
+        window = webview.active_window()
+        if window is not None:
+            window.toggle_fullscreen()
+
+    def _maximize():
+        window = webview.active_window()
+        if window is not None:
+            window.maximize()
+
+    def _restore():
+        window = webview.active_window()
+        if window is not None:
+            window.restore()
+
+    return [
+        webview.Menu(
+            "Window",
+            [
+                webview.menu.MenuAction("Maximize", _maximize),
+                webview.menu.MenuAction("Full Screen", _toggle_fullscreen),
+                webview.menu.MenuAction("Restore", _restore),
+                webview.menu.MenuSeparator(),
+            ],
+        )
+    ]
+
+
+def _run_window(url: str) -> bool:
     """Open the dashboard in an app window and block until the user quits.
 
-    Prefers a python-webview app window (a real titled window tied to the
-    process; closing it shuts the app down cleanly). If webview is unavailable
-    or fails to start, falls back to the default browser.
+    Uses a python-webview app window: a real, resizable, titled window tied to
+    the process. Closing the window makes ``webview.start()`` return, so the
+    caller can stop the backend and the process can exit cleanly. The window
+    also exposes a Window menu with Maximize / Full Screen / Restore.
+
+    Returns ``True`` if the window ran and was closed, or ``False`` if the
+    window could not be opened. We deliberately do NOT fall back to the default
+    browser: in the frozen Windows build there is no console, so an indefinite
+    browser + server would leave a hidden process and its port running after
+    the user closes the browser. On failure the error is surfaced and the
+    caller shuts down and exits.
     """
     try:
         import webview
@@ -123,33 +169,21 @@ def _run_window(url: str) -> None:
         # passing it again as a ``title=`` keyword raises
         # "got multiple values for argument 'title'". ``resizable`` (with the
         # "i") is the correct pywebview keyword -- ``resizeable`` is not.
-        webview.create_window("RECON-DG", url, resizable=False)
+        webview.create_window(
+            "RECON-DG",
+            url,
+            resizable=True,
+            menu=_build_window_menu(webview),
+        )
         webview.start()  # blocks until the window is closed
-        return
+        return True
     except Exception as exc:
         _show_error(
             "RECON-DG",
-            f"Could not open the app window: {exc}. The dashboard is still available at {url}.",
+            f"Could not open the app window: {exc}. The application is exiting; "
+            "the dashboard will not be kept running.",
         )
-    # Fallback: open the default browser and keep the server running.
-    import webbrowser
-
-    webbrowser.open(url)
-    _wait_forever()
-
-
-def _wait_forever() -> None:
-    """Block until the user quits.
-
-    Used for the browser-fallback path, where there is no app window to close.
-    In a terminal run, Ctrl-C stops the app; otherwise the process must be
-    stopped (e.g. from Task Manager).
-    """
-    try:
-        while True:
-            time.sleep(0.5)
-    except KeyboardInterrupt:
-        pass
+        return False
 
 
 def _http_get(url: str) -> int:
@@ -322,12 +356,12 @@ def main(argv: list | None = None) -> int:
         )
 
     try:
-        _run_window(url)
+        window_opened = _run_window(url)
     finally:
         server.shutdown()
         server.server_close()
         _print("RECON-DG dashboard stopped")
-    return 0
+    return 0 if window_opened else 1
 
 
 if __name__ == "__main__":

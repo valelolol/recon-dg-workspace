@@ -42,9 +42,7 @@ class TestRunWindow(unittest.TestCase):
         # The title must appear exactly once across positional + keyword args.
         # A regression that passes it as both the first positional argument and
         # a ``title=`` keyword would produce two occurrences and crash the app.
-        title_count = sum(1 for a in args if a == "RECON-DG") + (
-            1 if kwargs.get("title") == "RECON-DG" else 0
-        )
+        title_count = sum(1 for a in args if a == "RECON-DG") + (1 if kwargs.get("title") == "RECON-DG" else 0)
         self.assertEqual(
             title_count,
             1,
@@ -54,13 +52,42 @@ class TestRunWindow(unittest.TestCase):
         # The dashboard URL must be present as the second positional argument.
         self.assertIn(url, args)
 
-        # The correct pywebview keyword is ``resizable`` (with the "i").
-        self.assertEqual(kwargs.get("resizable"), False)
+        # The window must be resizable (the previous fix pinned it to False,
+        # which made the window non-resizable and un-maximizable).
+        self.assertEqual(kwargs.get("resizable"), True)
         # And the misspelled ``resizeable`` must not be used.
         self.assertNotIn("resizeable", kwargs)
 
+        # A Window menu with the Maximize / Full Screen / Restore actions must
+        # be provided so the user can resize, maximize, and toggle fullscreen.
+        self.assertIn("menu", kwargs)
+        self.assertIsInstance(kwargs["menu"], list)
+        self.assertTrue(kwargs["menu"])
+
         # start() must be called to enter the blocking window loop.
         fake_webview.start.assert_called_once()
+
+    def test_window_menu_contains_fullscreen_and_maximize(self):
+        """The Window menu must expose a fullscreen toggle and a maximize action."""
+        import webview
+
+        menu = app._build_window_menu(webview)
+
+        # Exactly one top-level menu, titled "Window".
+        self.assertEqual(len(menu), 1)
+        self.assertEqual(menu[0].title, "Window")
+
+        # The action titles present (separators excluded).
+        action_titles = [item.title for item in menu[0].items if isinstance(item, webview.menu.MenuAction)]
+        self.assertIn("Maximize", action_titles)
+        self.assertIn("Full Screen", action_titles)
+        self.assertIn("Restore", action_titles)
+
+        # The fullscreen action must carry a callable that toggles fullscreen.
+        full_screen_action = next(
+            item for item in menu[0].items if isinstance(item, webview.menu.MenuAction) and item.title == "Full Screen"
+        )
+        self.assertTrue(callable(full_screen_action.function))
 
 
 if __name__ == "__main__":
