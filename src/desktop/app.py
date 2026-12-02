@@ -199,8 +199,12 @@ def _self_test(url: str, tool_info: dict, require_scan: bool = False) -> int:
     check("GET /model", _http_get(url + "/model") == 200)
     check("POST /snapshot", _http_post(url + "/snapshot", {}) == 200)
 
-    # Tool availability.
-    tools_found = all(t["status"] == "found" for t in tool_info["tools"])
+    # Tool availability. A tool is usable when it has a resolved path — either
+    # found on the system (bundled / user dir / PATH) or just provisioned. On a
+    # fresh machine the tools are "provisioned" (not "found"), so checking for
+    # status == "found" would skip the scan even when the tools are available.
+    # A "missing" tool has no path and the scan cannot run.
+    tools_found = all(t.get("path") for t in tool_info["tools"])
     _print(f"  [INFO] tools: {', '.join(t['name'] + '=' + t['status'] for t in tool_info['tools'])}")
     _print(f"  [INFO] OSV reachable: {tool_info['osv_reachable']}")
 

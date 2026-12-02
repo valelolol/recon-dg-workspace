@@ -27,6 +27,8 @@ import os
 import platform
 import shutil
 import sys
+import tarfile
+import tempfile
 import urllib.request
 import zipfile
 
@@ -41,7 +43,7 @@ _OSV_SCANNER_WINDOWS_EXE = (
 )
 _OSV_SCANNER_LINUX_BINARY = "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64"
 _UV_WINDOWS_ZIP = "https://github.com/astral-sh/uv/releases/download/0.12.17/uv-x86_64-pc-windows-msvc.zip"
-_UV_LINUX_BINARY = "https://github.com/astral-sh/uv/releases/download/0.12.17/uv-x86_64-unknown-linux-gnu"
+_UV_LINUX_BINARY = "https://github.com/astral-sh/uv/releases/download/0.12.17/uv-x86_64-unknown-linux-gnu.tar.gz"
 
 _IS_WINDOWS = platform.system() == "Windows"
 
@@ -62,14 +64,14 @@ def _tool_specs():
                 "binary": "osv-scanner.exe",
                 "version": OSV_SCANNER_VERSION,
                 "url": _OSV_SCANNER_WINDOWS_EXE,
-                "is_zip": False,
+                "is_archive": False,
             },
             {
                 "name": "uv",
                 "binary": "uv.exe",
                 "version": UV_VERSION,
                 "url": _UV_WINDOWS_ZIP,
-                "is_zip": True,
+                "is_archive": True,
             },
         ]
     return [
@@ -78,14 +80,14 @@ def _tool_specs():
             "binary": "osv-scanner",
             "version": OSV_SCANNER_VERSION,
             "url": _OSV_SCANNER_LINUX_BINARY,
-            "is_zip": False,
+            "is_archive": False,
         },
         {
             "name": "uv",
             "binary": "uv",
             "version": UV_VERSION,
             "url": _UV_LINUX_BINARY,
-            "is_zip": False,
+            "is_archive": True,
         },
     ]
 
@@ -154,23 +156,49 @@ def find_tool(spec: dict):
     return None, None
 
 
-def _extract_zip(zip_path: str, dest_dir: str) -> None:
-    """Extract a zip into ``dest_dir`` (used for the uv Windows package)."""
-    with zipfile.ZipFile(zip_path) as zf:
-        zf.extractall(dest_dir)
+def _extract_archive(archive_path: str, dest_dir: str) -> None:
+    """Extract a zip or tar.gz archive into ``dest_dir``."""
+    if archive_path.endswith(".zip"):
+        with zipfile.ZipFile(archive_path) as zf:
+            zf.extractall(dest_dir)
+    elif archive_path.endswith(".tar.gz"):
+        with tarfile.open(archive_path, "r:gz") as tf:
+            tf.extractall(dest_dir)
+    else:
+        raise ValueError(f"unsupported archive format: {archive_path}")
+
+
+def _find_binary_in_tree(root: str, binary: str) -> str | None:
+    """Return the path of ``binary`` anywhere under ``root`` (or None).
+
+    Some release archives nest the binary in a subdirectory (e.g. the uv Linux
+    tarball ships ``uv`` under ``uv-<platform>/``), so search the whole tree
+    rather than assuming the binary sits at the archive root.
+    """
+    for dirpath, _dirnames, filenames in os.walk(root):
+        if binary in filenames:
+            return os.path.join(dirpath, binary)
+    return None
 
 
 def _provision_tool(spec: dict, dest_dir: str) -> None:
     """Download and install a single pinned tool into ``dest_dir``."""
     os.makedirs(dest_dir, exist_ok=True)
     target = os.path.join(dest_dir, spec["binary"])
-    if spec["is_zip"]:
-        zip_path = os.path.join(dest_dir, spec["binary"] + ".zip")
-        with urllib.request.urlopen(spec["url"], timeout=180) as resp:
-            with open(zip_path, "wb") as f:
-                shutil.copyfileobj(resp, f)
-        _extract_zip(zip_path, dest_dir)
-        os.remove(zip_path)
+    if spec["is_archive"]:
+        # Archive (zip or tar.gz): download into a temp dir, extract it, and
+        # copy the binary out. The binary may be nested in a subdirectory, so
+        # locate it in the extracted tree rather than assuming the archive root.
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_path = os.path.join(tmp, os.path.basename(spec["url"]))
+            with urllib.request.urlopen(spec["url"], timeout=180) as resp:
+                with open(archive_path, "wb") as f:
+                    shutil.copyfileobj(resp, f)
+            _extract_archive(archive_path, tmp)
+            found = _find_binary_in_tree(tmp, spec["binary"])
+            if not found:
+                raise RuntimeError(f"{spec['binary']} not found inside {spec['url']}")
+            shutil.copy2(found, target)
     else:
         with urllib.request.urlopen(spec["url"], timeout=180) as resp:
             with open(target, "wb") as f:
