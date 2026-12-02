@@ -43,12 +43,12 @@ jobs:
         run: python -m src.desktop --self-test --require-scan --port 8137
 
       - name: Build executable (PyInstaller, one-file, windowed)
+        # Note: single line on purpose. GitHub's Windows runner executes run:
+        # steps with PowerShell, where line continuation is a backtick (`), not
+        # `^`. A trailing `^` would be passed to PyInstaller as a literal
+        # argument and fail immediately with "unrecognized arguments".
         run: |
-          pyinstaller --onefile --windowed --name RECON-DG ^
-            --add-data "src/web/dashboard.html;src/web" ^
-            --add-data "src/desktop/resources;resources" ^
-            --collect-all webview ^
-            src/desktop/app.py
+          pyinstaller --onefile --windowed --name RECON-DG --add-data "src/web/dashboard.html;src/web" --add-data "src/desktop/resources;resources" --collect-all webview src/desktop/app.py
 
       - name: Show built artifact
         run: |
