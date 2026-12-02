@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from src.diagnostics import run_tool_subprocess
+
 
 # OSV-Scanner documented return codes (see the module docstring for the table).
 #   0      packages found, no vulnerabilities/findings
@@ -167,7 +169,10 @@ def run_scan(
     """
     argv = construct_command(source, binary, fmt)
     if run_fn is None:
-        run_fn = subprocess.run
+        # Default to the shared wrapper: UTF-8 capture (the scanner emits UTF-8
+        # advisory text; locale decoding crashes on Windows ANSI code pages) and
+        # hidden-console launch on Windows.
+        run_fn = run_tool_subprocess
     try:
         proc = run_fn(argv, capture_output=True, text=True, timeout=timeout_s)
     except FileNotFoundError as exc:

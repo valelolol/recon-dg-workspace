@@ -28,12 +28,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 
 from src.parser.lockfile import parse_uv_lock
 from src.reporter.topology_report import build_topology_report
 from src.web.osv_normalizer import normalize
+from src.diagnostics import log_subprocess_failure, run_tool_subprocess
 
 
 def run_osv_scanner(target: str, timeout_s: int = 180, source: bool = False) -> dict:
@@ -53,11 +53,13 @@ def run_osv_scanner(target: str, timeout_s: int = 180, source: bool = False) -> 
     if source:
         args.append("source")
     args += [target, "--format", "json"]
-    proc = subprocess.run(
-        args,
-        capture_output=True, text=True, timeout=timeout_s,
-    )
+    try:
+        proc = run_tool_subprocess(args, capture_output=True, timeout=timeout_s)
+    except Exception as exc:
+        log_subprocess_failure("osv-scanner", args, error=exc)
+        raise RuntimeError(f"osv-scanner failed to run: {exc}") from exc
     if proc.returncode not in (0, 1):
+        log_subprocess_failure("osv-scanner", args, proc=proc)
         raise RuntimeError(
             f"osv-scanner failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
         )

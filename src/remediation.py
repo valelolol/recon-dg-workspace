@@ -32,12 +32,12 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 from typing import Any, Optional
 
 from src.agent.agent import build_remediation_plan, verify_remediation
 from src.agent.normalizer import normalize_scan, ScanResult
+from src.diagnostics import run_tool_subprocess
 
 # A git-SHA is a long (40+) all-lowercase-hex string; real versions are not.
 _SHA_RE = re.compile(r"^[0-9a-f]{40,}$")
@@ -365,9 +365,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print(f"Backed up lockfile: {lock_backup}")
         # uv 0.12.17: `uv lock` always writes uv.lock in the project root, so
         # run it in the lockfile's directory without a path flag.
-        proc = subprocess.run(
+        proc = run_tool_subprocess(
             ["uv", "lock"],
-            capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(lock))
+            capture_output=True, cwd=os.path.dirname(os.path.abspath(lock))
             or ".",
         )
         if proc.returncode != 0:

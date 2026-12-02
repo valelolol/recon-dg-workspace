@@ -367,9 +367,14 @@ class WorkshopScanTests(unittest.TestCase):
             with self.assertRaises(WorkshopError) as ctx:
                 self.w.scan()
         # The message surfaced to the dashboard must carry the scanner's own
-        # stderr so the cause is visible, not just a bare "scan failed".
-        self.assertIn("scan failed", str(ctx.exception))
+        # stderr so the cause is visible, not a bare, generic error. The
+        # dashboard renders "scan failed: <message>", so the server-side
+        # message is the root cause alone.
+        self.assertIn("osv-scanner failed", str(ctx.exception))
         self.assertIn("No package sources found", str(ctx.exception))
+        # The dashboard prefixes with "scan failed: "; the server-side
+        # message must not repeat that prefix.
+        self.assertFalse(str(ctx.exception).startswith("scan failed"))
 
     def test_upload_scan_workflow_stays_isolated_from_repository(self):
         res = self.w.upload("uv.lock", b64(LOCKFILE_TEXT),
@@ -468,7 +473,7 @@ class WorkshopRemediationTests(unittest.TestCase):
             self.w.apply("beta", "2.1.0", "APPROVED beta==2.1.0")
 
     def test_apply_success_updates_manifest_and_backs_up(self):
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=0, stderr="")
             res = self.w.apply("alpha", "1.1.0", "APPROVED alpha==1.1.0")
         self.assertEqual(res["status"], "applied")
@@ -484,7 +489,7 @@ class WorkshopRemediationTests(unittest.TestCase):
         self.assertTrue(os.path.exists(self.w.lockfile + ".orig"))
 
     def test_apply_approval_package_is_case_insensitive(self):
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=0, stderr="")
             self.w.apply("alpha", "1.1.0", "APPROVED Alpha==1.1.0")
 
@@ -496,7 +501,7 @@ class WorkshopRemediationTests(unittest.TestCase):
         self.w.upload("uv.lock", b64(LOCKFILE_TEXT),
                       "pyproject.toml", b64(crlf_manifest))
         self.assertIsNotNone(self.w.manifest)
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=0, stderr="")
             self.w.apply("alpha", "1.1.0", "APPROVED alpha==1.1.0")
         expected = crlf_manifest.replace("alpha==1.0.0", "alpha==1.1.0")
@@ -506,7 +511,7 @@ class WorkshopRemediationTests(unittest.TestCase):
             self.assertEqual(f.read(), crlf_manifest.encode("utf-8"))
 
     def test_apply_rejects_uv_lock_failure(self):
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=1, stderr="uv: not found")
             with self.assertRaises(WorkshopError):
                 self.w.apply("alpha", "1.1.0", "APPROVED alpha==1.1.0")
@@ -592,7 +597,7 @@ class WorkshopMultiAdvisoryTests(unittest.TestCase):
         with mock.patch("src.pipeline.run_osv_scanner",
                         return_value=OSV_JSON_MULTI_ADVISORY):
             self.w.scan()
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=0, stderr="")
             res = self.w.apply("alpha", "1.2.0", "APPROVED alpha==1.2.0")
         self.assertEqual(res["status"], "applied")
@@ -617,7 +622,7 @@ class WorkshopBatchApplyTests(unittest.TestCase):
             self.w.scan()
 
     def test_batch_apply_updates_both_pins_and_regenerates_lockfile_once(self):
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=0, stderr="")
             res = self.w.apply(
                 ["alpha", "beta"],
@@ -785,7 +790,7 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
             self.assertEqual(e.code, 400)
 
         # Apply with the correct approval.
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=0, stderr="")
             status, body = self._request("POST", "/apply", {
                 "package": "alpha",
@@ -831,7 +836,7 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
                 "manifest_b64": b64(MANIFEST_TEXT),
             })
             self._request("POST", "/scan")
-            with mock.patch("src.web.workshop.subprocess.run") as run:
+            with mock.patch("src.web.workshop.run_tool_subprocess") as run:
                 run.return_value = mock.Mock(returncode=0, stderr="")
                 self._request("POST", "/apply", {
                     "package": "alpha",
@@ -879,7 +884,7 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
         except urllib.error.HTTPError as e:
             self.assertEqual(e.code, 400)
         # Correct approvals for both packages.
-        with mock.patch("src.web.workshop.subprocess.run") as run:
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
             run.return_value = mock.Mock(returncode=0, stderr="")
             status, body = self._request("POST", "/apply", {
                 "packages": ["alpha", "beta"],
@@ -1112,6 +1117,21 @@ class DashboardHtmlTests(unittest.TestCase):
         self.assertIn("OPENAI_BASE_URL", self.html)
         self.assertIn("OPENAI_API_KEY", self.html)
         self.assertIn("--model ON", self.html)
+
+    def test_progress_polling_cannot_overwrite_final_message(self):
+        # An in-flight /progress response must not clobber the final status
+        # (e.g. the scan error) shown after stopPoll() — the stop flag must be
+        # checked both at poll start and before writing to the status element.
+        self.assertIn("let stopped=false", self.html)
+        self.assertIn("if(stopped) return;", self.html)
+        self.assertIn("if(!stopped && j && j.progress)", self.html)
+
+    def test_scan_failure_is_visible_in_status(self):
+        # A failed scan keeps its error text visible: the status element gets
+        # the 'error' class so it renders in red, not the muted progress text.
+        self.assertIn("statusEl.classList.add('error')", self.html)
+        self.assertIn(
+            "statusEl.textContent='scan failed: '+e.message;", self.html)
 
 
 if __name__ == "__main__":

@@ -856,14 +856,18 @@ async function refreshSession(){
 }
 
 // Poll /progress every 800 ms and show the server's current step label in the
-// given status element. Returns a function that stops the polling.
+// given status element. Returns a function that stops the polling. The stop
+// flag is checked in the response handler so an in-flight poll can never
+// overwrite a final message (e.g. an error) shown after stopping.
 function startProgressPoll(statusEl){
+  let stopped=false;
   const poll=setInterval(()=>{
+    if(stopped) return;
     fetch('/progress').then(r=>{ if(r.ok) return r.json(); return null; })
-      .then(j=>{ if(j && j.progress) statusEl.textContent=j.progress; })
+      .then(j=>{ if(!stopped && j && j.progress) statusEl.textContent=j.progress; })
       .catch(()=>{});
   }, 800);
-  return ()=>clearInterval(poll);
+  return ()=>{ stopped=true; clearInterval(poll); };
 }
 
 // ---- HTTP helpers ----
@@ -965,6 +969,7 @@ document.getElementById('scan-btn').addEventListener('click', async function(){
   btn.disabled=true;
   const statusEl=document.getElementById('upload-status');
   statusEl.textContent='running scan…';
+  statusEl.classList.remove('error');
   const stopPoll=startProgressPoll(statusEl);
   try{
     const res=await post('/scan',{});
@@ -976,6 +981,8 @@ document.getElementById('scan-btn').addEventListener('click', async function(){
     statusEl.textContent='scan complete: '+(res.findings_count||0)+' findings.';
     showNextAction('Analyze the findings with the agent.');
   }catch(e){
+    stopPoll();
+    statusEl.classList.add('error');
     statusEl.textContent='scan failed: '+e.message;
   }finally{
     stopPoll();

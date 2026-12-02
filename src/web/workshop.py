@@ -47,13 +47,13 @@ import io
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 import zipfile
 from typing import Any, Optional, Union
 
 from src.agent.agent import Agent, build_remediation_plan, verify_remediation
 from src.agent.normalizer import normalize_scan, ScanResult
+from src.diagnostics import run_tool_subprocess
 from src.explanation import add_explanations
 from src.remediation import (
     RemediationError,
@@ -386,7 +386,10 @@ class Workshop:
         try:
             osv_json = run_osv_scanner(self.workdir, source=True)
         except Exception as exc:
-            raise WorkshopError(f"scan failed: {exc}") from exc
+            # No "scan failed" prefix here: the dashboard renders
+            # "scan failed: <message>" for this endpoint, and API consumers
+            # get a self-describing root-cause message.
+            raise WorkshopError(str(exc)) from exc
         if not isinstance(osv_json, dict):
             raise WorkshopError("osv-scanner did not return a JSON object")
 
@@ -554,9 +557,9 @@ class Workshop:
         if self.lockfile is not None and os.path.exists(self.lockfile):
             self._write(os.path.basename(self.lockfile) + ".orig", self._read(self.lockfile))
             self.progress = "regenerating lockfile (uv lock)…"
-            proc = subprocess.run(
+            proc = run_tool_subprocess(
                 ["uv", "lock"],
-                capture_output=True, text=True,
+                capture_output=True,
                 cwd=os.path.dirname(self.manifest),
             )
             if proc.returncode != 0:
@@ -612,7 +615,7 @@ class Workshop:
         try:
             osv_after = run_osv_scanner(self.workdir, source=True)
         except Exception as exc:
-            raise WorkshopError(f"verification scan failed: {exc}") from exc
+            raise WorkshopError(str(exc)) from exc
         if not isinstance(osv_after, dict):
             raise WorkshopError("osv-scanner did not return a JSON object")
         self.progress = "comparing against baseline…"
