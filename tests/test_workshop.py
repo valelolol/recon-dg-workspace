@@ -1143,6 +1143,106 @@ class WorkshopModelConfigTests(unittest.TestCase):
         finally:
             self._stop(server, loop)
 
+    def test_post_models_fetches_endpoint_model_list(self):
+        """POST /models fetches the endpoint's /v1/models list and returns the ids.
+
+        The base URL is pointed at a loopback /v1/models stand-in so the real
+        urllib path runs; the API key is sent in the Authorization header and
+        never echoed back in the response.
+        """
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        recorded = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                recorded.append({"path": self.path, "headers": dict(self.headers)})
+                body = json.dumps({"object": "list",
+                                    "data": [{"id": "model-a"}, {"id": "model-b"}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                pass
+
+        model_srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        model_loop = threading.Thread(target=model_srv.serve_forever, daemon=True)
+        model_loop.start()
+        model_port = model_srv.socket.getsockname()[1]
+        try:
+            server, loop = self._serve_with_env(False, {})
+            try:
+                req = urllib.request.Request(
+                    "http://127.0.0.1:%d/models" % server.server_port,
+                    data=json.dumps({
+                        "base_url": "http://127.0.0.1:%d" % model_port,
+                        "api_key": "sk-test",
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    status = resp.status
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(status, 200)
+                self.assertTrue(body["connected"])
+                self.assertEqual(body["models"], ["model-a", "model-b"])
+                # The API key must never be echoed back to the client.
+                self.assertNotIn("sk-test", json.dumps(body))
+                # The mock endpoint actually received a GET /v1/models with the bearer key.
+                self.assertEqual(len(recorded), 1)
+                self.assertEqual(recorded[0]["path"], "/v1/models")
+                self.assertEqual(recorded[0]["headers"]["Authorization"], "Bearer sk-test")
+            finally:
+                self._stop(server, loop)
+        finally:
+            model_srv.shutdown()
+            model_srv.server_close()
+            model_loop.join(timeout=5)
+
+    def test_post_models_unreachable_endpoint_returns_not_connected(self):
+        """POST /models with an unreachable base_url -> 200 + not connected (no 500)."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                pass
+
+        # Start the model endpoint on an ephemeral port, then stop it so the
+        # port is free (connection refused) by the time the client fetches it.
+        model_srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        model_loop = threading.Thread(target=model_srv.serve_forever, daemon=True)
+        model_loop.start()
+        model_port = model_srv.socket.getsockname()[1]
+        model_srv.shutdown()
+        model_srv.server_close()
+        model_loop.join(timeout=5)
+
+        server, loop = self._serve_with_env(False, {})
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:%d/models" % server.server_port,
+                data=json.dumps({"base_url": "http://127.0.0.1:%d" % model_port,
+                                 "api_key": "sk-test"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                status = resp.status
+                body = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(status, 200)
+            self.assertFalse(body["connected"])
+            self.assertEqual(body["models"], [])
+        finally:
+            self._stop(server, loop)
+
 
 class DashboardHtmlTests(unittest.TestCase):
     @classmethod
@@ -1203,23 +1303,33 @@ class DashboardHtmlTests(unittest.TestCase):
         self.assertIn("renderSession();", self.html)
 
     def test_model_config_visible_in_agent_section(self):
-        # The Settings tab exposes the model endpoint as plain fields (endpoint,
-        # model, API key, toggle) with save/test actions, and the Agent section
-        # shows the configuration state (including a missing endpoint/key)
-        # instead of silently doing nothing. The endpoint URL is shown so the
-        # user can see what is configured; the API key is never displayed.
-        # Old env-var / "--model ON" instructions are gone — settings persist
-        # locally and take effect without a relaunch.
+        # The Settings tab exposes the model endpoint as: endpoint URL, API key,
+        # a model dropdown (populated by /v1/models via "Fetch models"), and a
+        # toggle, with save/test actions, and the Agent section shows the
+        # configuration state (including a missing endpoint/key) instead of
+        # silently doing nothing. The endpoint URL is shown so the user can see
+        # what is configured; the API key is never displayed. Old env-var /
+        # "--model ON" instructions are gone — settings persist locally and take
+        # effect without a relaunch.
         self.assertIn("fetch('/model')", self.html)
         self.assertIn("function modelNoteText()", self.html)
         self.assertIn("Endpoint URL (base URL)", self.html)
-        self.assertIn("Model name", self.html)
         self.assertIn("API key", self.html)
         self.assertIn("Use local model for explanations", self.html)
         self.assertIn("Save settings", self.html)
         self.assertIn("Test connection", self.html)
         self.assertIn("The endpoint is shown; the API key is never displayed",
                       self.html)
+        # The model field is now a dropdown populated from the endpoint's
+        # /v1/models list, with a "Fetch models" action that calls /models.
+        self.assertIn("el('select',", self.html)
+        self.assertIn("Fetch models", self.html)
+        self.assertIn("'/models'", self.html)
+        self.assertIn("modelSelect.value", self.html)
+        # The selected model is saved and re-selected (re-inserted if absent).
+        self.assertIn("populateModels", self.html)
+        self.assertIn("hasOption", self.html)
+        self.assertNotIn("Model name", self.html)
         # No env-var or relaunch instructions remain in the UI.
         self.assertNotIn("OPENAI_BASE_URL", self.html)
         self.assertNotIn("OPENAI_API_KEY", self.html)

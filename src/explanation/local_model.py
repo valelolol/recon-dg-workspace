@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, cast
@@ -113,6 +114,101 @@ def chat_completions_url(base_url: str) -> str:
     if url.endswith("/v1"):
         return url + "/chat/completions"
     return url + "/v1/chat/completions"
+
+
+def models_url(base_url: str) -> str:
+    """Return the ``/v1/models`` URL for an OpenAI-compatible base URL.
+
+    Accepts both conventions users enter as a base URL — the host root
+    (``http://host:port``) and the API root (``http://host:port/v1``) — and
+    normalizes each to the same request URL so the ``/v1`` segment is never
+    doubled:
+
+    * ``http://host:port``       -> ``http://host:port/v1/models``
+    * ``http://host:port/v1``    -> ``http://host:port/v1/models``
+
+    Trailing slashes are stripped before the request path is appended.
+    """
+    url = base_url.strip().rstrip("/")
+    if url.endswith("/v1"):
+        return url + "/models"
+    return url + "/v1/models"
+
+
+def parse_model_ids(payload: Any) -> List[str]:
+    """Extract the ``id`` of each model from a ``/v1/models`` response body.
+
+    OpenAI-compatible endpoints return ``{"object": "list", "data": [{"id":
+    ..., ...}, ...]}``. This is defensive: it returns an empty list for a
+    non-dict body, a missing or non-list ``data``, entries without an ``id``,
+    or non-string / blank ids, so a malformed response never crashes the
+    discovery call.
+    """
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return []
+    ids: List[str] = []
+    for item in data:
+        if isinstance(item, dict):
+            model_id = item.get("id")
+            if isinstance(model_id, str) and model_id.strip():
+                ids.append(model_id.strip())
+    return ids
+
+
+def fetch_models(base_url: str, api_key: str, timeout_s: float = 5.0,
+                 transport: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+    """Fetch the list of available models from an OpenAI-compatible endpoint.
+
+    Issues a single ``GET /v1/models`` request with the API key in the
+    ``Authorization`` header. Returns ``{"connected": bool, "models": [str,
+    ...], "message": str}`` — never echoes the API key or the endpoint.
+
+    The ``transport`` parameter is the injection seam for tests: it is called
+    as ``transport(request)`` and must return a raw HTTP response object
+    (something with ``.status``/``.code`` and ``.read()``). Passing ``None``
+    uses the real ``urllib.request.urlopen`` with a one-shot timeout.
+    """
+    if not base_url:
+        return {"connected": False, "models": [], "message": "no endpoint URL provided"}
+    endpoint = models_url(base_url)
+    req = urllib.request.Request(
+        endpoint,
+        headers={"Authorization": f"Bearer {api_key or ''}",
+                 "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        if transport is None:
+            resp = urllib.request.urlopen(req, timeout=timeout_s)
+        else:
+            resp = transport(req)
+        raw = resp.read()
+        resp_code = getattr(resp, "status", None) or getattr(resp, "code", 200)
+        if int(resp_code) != 200:
+            return {"connected": False, "models": [],
+                    "message": f"endpoint returned status {resp_code}"}
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {"connected": False, "models": [],
+                    "message": "endpoint returned non-JSON body"}
+        models = parse_model_ids(payload)
+        if not models:
+            return {"connected": True, "models": [],
+                    "message": "endpoint returned no models"}
+        return {"connected": True, "models": models,
+                "message": f"found {len(models)} model(s)"}
+    except urllib.error.HTTPError as exc:
+        return {"connected": False, "models": [],
+                "message": f"endpoint returned status {exc.code}"}
+    except urllib.error.URLError as exc:
+        return {"connected": False, "models": [],
+                "message": f"could not reach endpoint: {exc.reason}"}
+    except Exception as exc:  # noqa: BLE001 - any transport failure is a failed fetch
+        return {"connected": False, "models": [], "message": f"fetch failed: {exc}"}
 
 
 def _chat_completions_request(

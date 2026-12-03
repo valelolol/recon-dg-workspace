@@ -828,17 +828,31 @@ function renderSettings(){
   baseInput.setAttribute('placeholder','e.g. http://127.0.0.1:8080 or http://127.0.0.1:8080/v1');
   baseInput.value=cfg.base_url||'';
   row('Endpoint URL (base URL)', baseInput);
-  const modelInput=textEl('input',null,'');
-  modelInput.setAttribute('type','text');
-  modelInput.setAttribute('class','settings-input');
-  modelInput.setAttribute('placeholder','e.g. llama3.1:8b');
-  modelInput.value=cfg.model||'';
-  row('Model name', modelInput);
   const keyInput=textEl('input',null,'');
   keyInput.setAttribute('type','password');
   keyInput.setAttribute('class','settings-input');
   keyInput.setAttribute('placeholder','your API key');
   row('API key', keyInput);
+  // Model selection: a dropdown populated from the endpoint's /v1/models list
+  // (fetched server-side with the API key). This replaces the manual model-name
+  // text field so the user picks a model the endpoint actually exposes.
+  const modelSelect=el('select',['class','settings-input']);
+  modelSelect.appendChild(el('option',['value',''],'— Select a model —'));
+  if(cfg.model){
+    modelSelect.appendChild(el('option',['value',cfg.model],cfg.model));
+    modelSelect.value=cfg.model;
+  }
+  const populateModels=(models)=>{
+    while(modelSelect.firstChild) modelSelect.removeChild(modelSelect.firstChild);
+    modelSelect.appendChild(el('option',['value',''],'— Select a model —'));
+    (models||[]).forEach(m=>modelSelect.appendChild(el('option',['value',m],m)));
+  };
+  const modelRow=el('div',['class','settings-row']);
+  modelRow.appendChild(textEl('label',['class','settings-label'],'Model'));
+  modelRow.appendChild(modelSelect);
+  const fetchBtn=el('button',['class','act'],'Fetch models');
+  modelRow.appendChild(fetchBtn);
+  panel.appendChild(modelRow);
   const useModelInput=textEl('input',null,'');
   useModelInput.setAttribute('type','checkbox');
   useModelInput.checked=!!cfg.use_model;
@@ -855,7 +869,7 @@ function renderSettings(){
     statusEl.textContent='testing…';
     post('/model/test',{
       base_url:baseInput.value.trim(),
-      model:modelInput.value.trim(),
+      model:modelSelect.value,
       api_key:keyInput.value
     })
       .then(r=>{
@@ -865,11 +879,30 @@ function renderSettings(){
       })
       .catch(e=>{ statusEl.textContent='test failed: '+e.message; });
   });
+  fetchBtn.addEventListener('click',()=>{
+    fetchBtn.disabled=true;
+    fetchBtn.textContent='fetching…';
+    post('/models',{
+      base_url:baseInput.value.trim(),
+      api_key:keyInput.value
+    })
+      .then(r=>{
+        populateModels(r.models);
+        statusEl.textContent=r.message;
+        fetchBtn.disabled=false;
+        fetchBtn.textContent='Fetch models';
+      })
+      .catch(e=>{
+        statusEl.textContent='fetch failed: '+e.message;
+        fetchBtn.disabled=false;
+        fetchBtn.textContent='Fetch models';
+      });
+  });
   saveBtn.addEventListener('click',()=>{
     statusEl.textContent='saving…';
     post('/settings',{
       base_url:baseInput.value.trim(),
-      model:modelInput.value.trim(),
+      model:modelSelect.value,
       api_key:keyInput.value,
       use_model:useModelInput.checked
     })
@@ -877,7 +910,13 @@ function renderSettings(){
         modelConfig=cfg2;
         renderAgent();
         baseInput.value=cfg2.base_url||'';
-        modelInput.value=cfg2.model||'';
+        // Ensure the saved model is present in the dropdown (it may not be in
+        // the most recent fetch list), then select it.
+        const hasOption=[...modelSelect.options].some(o=>o.value===cfg2.model);
+        if(cfg2.model && !hasOption){
+          modelSelect.appendChild(el('option',['value',cfg2.model],cfg2.model));
+        }
+        modelSelect.value=cfg2.model||'';
         useModelInput.checked=cfg2.use_model;
         keyInput.value='';
         statusEl.textContent='settings saved. Model active: '+(cfg2.model_active?'yes':'no');

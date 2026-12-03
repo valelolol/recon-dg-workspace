@@ -25,7 +25,7 @@ import threading
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from src.explanation import LocalModelConfig, OpenAILocalClient
+from src.explanation import LocalModelConfig, OpenAILocalClient, fetch_models
 
 
 def _make_finding(idx: int = 0) -> dict:
@@ -309,3 +309,150 @@ def test_chat_completions_url_normalizes_both_base_url_conventions() -> None:
     # The exact llama-swap endpoint that returned 404 before the fix.
     assert chat_completions_url("http://100.86.193.106:8090/v1") == \
         "http://100.86.193.106:8090/v1/chat/completions"
+
+
+# ---------------------------------------------------------------------------
+# Real-HTTP (loopback) verification for model discovery (fetch_models).
+# Spins up a real local /v1/models endpoint and calls fetch_models() with
+# transport=None so the real urllib path issues the request.
+# ---------------------------------------------------------------------------
+class _ModelsServer:
+    """A loopback /v1/models stand-in that records every request."""
+
+    def __init__(self, response_status: int = 200, response_body: bytes = b""):
+        self.response_status = response_status
+        self.response_body = response_body
+        self.requests: list[dict] = []
+        self.httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self, port: int = 0) -> None:
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), self._handler_factory())
+        self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self._thread.start()
+        self.port = self.httpd.socket.getsockname()[1]
+
+    def stop(self) -> None:
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            if self._thread is not None:
+                self._thread.join(timeout=5)
+
+    def _handler_factory(self):  # type: ignore[return-value]
+        server = self  # handlers record into server.requests
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                server.requests.append({
+                    "path": self.path,
+                    "method": self.command,
+                    "headers": {k: v for k, v in self.headers.items()},
+                })
+                resp = server.response_body
+                self.send_response(server.response_status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                pass
+
+        return _Handler
+
+
+def test_real_fetch_models_success_returns_ids() -> None:
+    """fetch_models issues a real GET /v1/models and returns the model ids."""
+    body = json.dumps({"object": "list",
+                       "data": [{"id": "model-a"}, {"id": "model-b"}]}).encode("utf-8")
+    srv = _ModelsServer(response_status=200, response_body=body)
+    srv.start()
+    try:
+        result = fetch_models(f"http://127.0.0.1:{srv.port}", "sk-test")
+    finally:
+        srv.stop()
+    assert result["connected"] is True
+    assert result["models"] == ["model-a", "model-b"]
+    assert len(srv.requests) == 1
+    r0 = srv.requests[0]
+    assert r0["path"] == "/v1/models"
+    assert r0["method"] == "GET"
+    assert r0["headers"]["Authorization"] == "Bearer sk-test"
+
+
+def test_real_fetch_models_base_url_with_v1_suffix_uses_single_v1_path() -> None:
+    """A base_url ending in /v1 must not double the /v1 segment for /v1/models."""
+    body = json.dumps({"object": "list", "data": [{"id": "m1"}]}).encode("utf-8")
+    srv = _ModelsServer(response_status=200, response_body=body)
+    srv.start()
+    try:
+        result = fetch_models(f"http://127.0.0.1:{srv.port}/v1", "sk-test")
+    finally:
+        srv.stop()
+    assert result["connected"] is True
+    assert result["models"] == ["m1"]
+    assert len(srv.requests) == 1
+    assert srv.requests[0]["path"] == "/v1/models"
+    assert "/v1/v1" not in srv.requests[0]["path"]
+
+
+def test_real_fetch_models_base_url_without_v1_suffix_uses_v1_path() -> None:
+    """A base_url without the /v1 suffix gets exactly one /v1 segment appended."""
+    body = json.dumps({"object": "list", "data": [{"id": "m1"}]}).encode("utf-8")
+    srv = _ModelsServer(response_status=200, response_body=body)
+    srv.start()
+    try:
+        result = fetch_models(f"http://127.0.0.1:{srv.port}", "sk-test")
+    finally:
+        srv.stop()
+    assert result["connected"] is True
+    assert result["models"] == ["m1"]
+    assert len(srv.requests) == 1
+    assert srv.requests[0]["path"] == "/v1/models"
+    assert "/v1/v1" not in srv.requests[0]["path"]
+
+
+def test_real_fetch_models_non2xx_returns_not_connected() -> None:
+    """A 500 response -> not connected (the request went out)."""
+    srv = _ModelsServer(response_status=500, response_body=json.dumps({"error": "no"}).encode())
+    srv.start()
+    try:
+        result = fetch_models(f"http://127.0.0.1:{srv.port}", "sk-test")
+    finally:
+        srv.stop()
+    assert result["connected"] is False
+    assert result["models"] == []
+    assert len(srv.requests) == 1
+
+
+def test_real_fetch_models_connrefused_returns_not_connected() -> None:
+    """A stopped server (connection refused) -> not connected, no raise."""
+    srv = _ModelsServer()
+    srv.start()
+    srv.stop()  # port is now free / closed
+    result = fetch_models(f"http://127.0.0.1:{srv.port}", "sk-test")
+    assert result["connected"] is False
+    assert result["models"] == []
+    assert len(srv.requests) == 0
+
+
+def test_real_fetch_models_no_credentials_echoed() -> None:
+    """The discovery response never echoes the key or the endpoint.
+
+    The API key is ASCII (real keys are; a non-ASCII key cannot be encoded
+    into an HTTP header, so the request would never reach the server).
+    """
+    api_key = "sk-redacted-12345"
+    body = json.dumps({"object": "list", "data": [{"id": "m1"}]}).encode("utf-8")
+    srv = _ModelsServer(response_status=200, response_body=body)
+    srv.start()
+    try:
+        result = fetch_models(f"http://127.0.0.1:{srv.port}", api_key)
+    finally:
+        srv.stop()
+    assert result["connected"] is True
+    assert result["models"] == ["m1"]
+    text = json.dumps(result)
+    assert api_key not in text
+    assert "127.0.0.1" not in text

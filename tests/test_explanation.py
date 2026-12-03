@@ -39,6 +39,9 @@ from src.explanation import (
     explain_local,
     severity_status,
     fixed_version_text,
+    fetch_models,
+    models_url,
+    parse_model_ids,
 )
 from src.explanation import local_model as _local_model
 
@@ -467,3 +470,142 @@ def test_explicit_use_model_true_with_config_uses_client(monkeypatch):
     # The summary must reflect model usage.
     assert report["explanation_source"]["model"] == 2
     assert report["explanation_source"]["deterministic"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Model discovery (models_url / parse_model_ids / fetch_models)
+# ---------------------------------------------------------------------------
+def test_models_url_normalizes_both_base_url_conventions():
+    """Both base-URL conventions normalize to a single /v1/models path."""
+    assert models_url("http://127.0.0.1:8080") == "http://127.0.0.1:8080/v1/models"
+    assert models_url("http://127.0.0.1:8080/v1") == "http://127.0.0.1:8080/v1/models"
+    # Trailing slashes are ignored.
+    assert models_url("http://127.0.0.1:8080/") == "http://127.0.0.1:8080/v1/models"
+    assert models_url("http://127.0.0.1:8080/v1/") == "http://127.0.0.1:8080/v1/models"
+    # The exact llama-swap convention that must not double /v1.
+    assert models_url("http://100.86.193.106:8090/v1") == "http://100.86.193.106:8090/v1/models"
+    assert "/v1/v1" not in models_url("http://127.0.0.1:8080")
+    assert "/v1/v1" not in models_url("http://127.0.0.1:8080/v1")
+
+
+def test_parse_model_ids_extracts_ids():
+    """parse_model_ids returns the ids from a /v1/models body, defensively."""
+    assert parse_model_ids({"data": [{"id": "a"}, {"id": "b"}]}) == ["a", "b"]
+    # Empty / missing / non-list data -> [].
+    assert parse_model_ids({"data": []}) == []
+    assert parse_model_ids({}) == []
+    assert parse_model_ids({"data": "not a list"}) == []
+    assert parse_model_ids("not a dict") == []
+    assert parse_model_ids(None) == []
+    # Entries without an id, non-string ids, or blank ids are skipped.
+    assert parse_model_ids({"data": [
+        {"name": "no-id"},           # no id key
+        {"id": 123},                 # non-string id
+        {"id": ""},                  # blank id
+        {"id": "   "},               # whitespace-only id
+        {"id": "  real  "},          # whitespace is stripped
+        {"id": None},                # null id
+    ]}) == ["real"]
+    # The canonical OpenAI shape (extra keys ignored).
+    assert parse_model_ids({
+        "object": "list",
+        "data": [{"id": "m1", "object": "model", "owned_by": "x"}],
+    }) == ["m1"]
+
+
+def _models_resp(status, body):
+    class _Resp:
+        def __init__(self, s, b):
+            self.status = s
+            self.code = s
+            self._b = b
+        def read(self):
+            return self._b
+    return _Resp(status, body)
+
+
+def _models_body(ids):
+    return json.dumps({"object": "list", "data": [{"id": i} for i in ids]}).encode()
+
+
+def test_fetch_models_success_returns_ids():
+    """A 200 with a data list -> connected and the model ids."""
+    transport = lambda req: _models_resp(200, _models_body(["model-a", "model-b"]))
+    result = fetch_models("http://127.0.0.1:8999", "sk-test", transport=transport)
+    assert result["connected"] is True
+    assert result["models"] == ["model-a", "model-b"]
+
+
+def test_fetch_models_no_base_url_returns_not_connected():
+    """Empty base_url -> no request issued, not connected."""
+    calls = {"n": 0}
+
+    def transport(req):
+        calls["n"] += 1
+        return _models_resp(200, _models_body(["x"]))
+    result = fetch_models("", "sk-test", transport=transport)
+    assert result["connected"] is False
+    assert result["models"] == []
+    assert calls["n"] == 0  # no request issued
+
+
+def test_fetch_models_non2xx_returns_not_connected():
+    """A 500 response -> not connected (the request still went out)."""
+    transport = lambda req: _models_resp(500, b"server error")
+    result = fetch_models("http://127.0.0.1:8999", "sk-test", transport=transport)
+    assert result["connected"] is False
+    assert result["models"] == []
+
+
+def test_fetch_models_malformed_body_returns_not_connected():
+    """A 200 whose body is not JSON -> not connected, no crash."""
+    for body in (b"not json", b"\x00\x01\x02"):
+        transport = lambda req, b=body: _models_resp(200, b)
+        result = fetch_models("http://127.0.0.1:8999", "sk-test", transport=transport)
+        assert result["connected"] is False
+        assert result["models"] == []
+
+
+def test_fetch_models_empty_data_returns_connected_no_models():
+    """A 200 with an empty data list -> connected but no models."""
+    transport = lambda req: _models_resp(200, _models_body([]))
+    result = fetch_models("http://127.0.0.1:8999", "sk-test", transport=transport)
+    assert result["connected"] is True
+    assert result["models"] == []
+
+
+def test_fetch_models_network_error_returns_not_connected():
+    """A URLError in the transport -> not connected, no raise."""
+    import urllib.error
+
+    def transport(req):
+        raise urllib.error.URLError("connection refused")
+    result = fetch_models("http://127.0.0.1:8999", "sk-test", transport=transport)
+    assert result["connected"] is False
+    assert result["models"] == []
+
+
+def test_fetch_models_normalizes_base_url_and_auth_header():
+    """fetch_models hits /v1/models (single /v1), sends the bearer key, and
+    works with an empty (optional) API key."""
+    captured = {}
+
+    def transport(req):
+        captured["url"] = req.full_url
+        captured["auth"] = req.headers.get("Authorization")
+        captured["method"] = req.get_method()
+        return _models_resp(200, _models_body(["m1"]))
+    # base_url without /v1.
+    result = fetch_models("http://127.0.0.1:8999", "sk-test", transport=transport)
+    assert result["connected"] is True
+    assert captured["url"] == "http://127.0.0.1:8999/v1/models"
+    assert captured["method"] == "GET"
+    assert captured["auth"] == "Bearer sk-test"
+    # base_url with /v1 -> the /v1 segment must not be doubled.
+    result = fetch_models("http://127.0.0.1:8999/v1", "sk-test", transport=transport)
+    assert captured["url"] == "http://127.0.0.1:8999/v1/models"
+    assert "/v1/v1" not in captured["url"]
+    # Optional API key: an empty key still works and sends an empty bearer.
+    result = fetch_models("http://127.0.0.1:8999", "", transport=transport)
+    assert result["connected"] is True
+    assert captured["auth"] == "Bearer "

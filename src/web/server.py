@@ -64,7 +64,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 
-from src.explanation import add_explanations, chat_completions_url
+from src.explanation import add_explanations, chat_completions_url, fetch_models
 from src.web.workshop import Workshop, WorkshopError, WorkshopStateError
 
 logger = logging.getLogger(__name__)
@@ -316,6 +316,18 @@ class _ReportHandler(BaseHTTPRequestHandler):
             self._send_json(200, _test_model_endpoint(
                 body.get("base_url") or os.environ.get("OPENAI_BASE_URL", ""),
                 body.get("model") or os.environ.get("OPENAI_MODEL", ""),
+                body.get("api_key") or os.environ.get("OPENAI_API_KEY", ""),
+            ))
+            return
+        if path == "/models":
+            # Model discovery: fetch the endpoint's /v1/models list so the
+            # dashboard can populate the model selection dropdown. The base URL
+            # and API key come from the form, falling back to the configured
+            # environment values (the API key is never displayed or pre-filled
+            # in the form). Only the model ids are returned; the key is never
+            # echoed to the client.
+            self._send_json(200, fetch_models(
+                body.get("base_url") or os.environ.get("OPENAI_BASE_URL", ""),
                 body.get("api_key") or os.environ.get("OPENAI_API_KEY", ""),
             ))
             return
