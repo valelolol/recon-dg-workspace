@@ -188,6 +188,25 @@ def test_dashboard_reports_not_run_with_no_resolution_claim() -> None:
     assert all(v["summary"][k] == 0 for k in ("new", "resolved", "unchanged", "regressed"))
 
 
+def test_dashboard_verify_errors_render_to_verification_section() -> None:
+    """A failed /verify must surface in the main "After-scan verification"
+    section instead of leaving the stale baseline "not_run" status.
+
+    The Verify button has two catch paths (single-package apply and batch
+    apply). Both must route the error through ``renderVerificationError`` so
+    the main section is updated with the failure reason. A regression that only
+    writes the inline status text (``vStatus.textContent = 'verify failed: ...'``)
+    never touches the main section and leaves the user seeing the stale
+    baseline; this test guards that exact fix.
+    """
+    _, html = _serve_and_read(_sample_report(), use_model=False)
+    # The handler that renders the error into the main section exists.
+    assert "function renderVerificationError(" in html
+    # Both Verify catch paths (single-package and batch apply) call it with the
+    # error message. Exactly two call sites must be present.
+    assert html.count("renderVerificationError(e.message)") == 2
+
+
 def test_dashboard_shows_remediation_plan_and_fixed_versions() -> None:
     """The remediation plan and the scanner-provided fixed versions are served verbatim."""
     out, _ = _serve_and_read(_sample_report(), use_model=False)

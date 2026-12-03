@@ -253,8 +253,17 @@ def _self_test(url: str, tool_info: dict, require_scan: bool = False) -> int:
         lockfile_path = _resource_path("uv.lock")
         with open(lockfile_path, "rb") as f:
             lock_b64 = base64.b64encode(f.read()).decode("ascii")
-        up = _http_post(url + "/upload", {"lockfile_name": "uv.lock", "lockfile_b64": lock_b64})
-        check("POST /upload (uv.lock)", up == 200, f"(status {up})")
+        # A manifest is required to apply a change, so upload it alongside the
+        # lockfile: this lets the self-test exercise the full
+        # upload -> scan -> apply -> verify pipeline, not just the scan.
+        upload_body = {"lockfile_name": "uv.lock", "lockfile_b64": lock_b64}
+        manifest_path = _resource_path("pyproject.toml")
+        if os.path.isfile(manifest_path):
+            with open(manifest_path, "rb") as f:
+                upload_body["manifest_name"] = "pyproject.toml"
+                upload_body["manifest_b64"] = base64.b64encode(f.read()).decode("ascii")
+        up = _http_post(url + "/upload", upload_body)
+        check("POST /upload (uv.lock + pyproject.toml)", up == 200, f"(status {up})")
         if up == 200:
             scan = _http_post(url + "/scan", {})
             check("POST /scan", scan == 200, f"(status {scan})")
@@ -265,6 +274,25 @@ def _self_test(url: str, tool_info: dict, require_scan: bool = False) -> int:
                 pkg = findings[0].get("package_name")
                 prop = _http_post(url + "/propose", {"package": pkg})
                 check("POST /propose", prop == 200, f"(status {prop}, package={pkg})")
+                # Apply the full batch of remediable packages (a single lock
+                # regeneration) and then verify the fix with a re-scan. This is
+                # exactly the path the dashboard's "Approve and apply" +
+                # "Verify" buttons take, so it proves the whole apply -> verify
+                # pipeline works on the packaged binary.
+                plan = (report.get("remediation") or {}).get("plan") or {}
+                targets = [p for p in plan.get("packages") or [] if p.get("target_version")]
+                if targets:
+                    packages = [p["package_name"] for p in targets]
+                    applied = _http_post(url + "/apply",
+                                         {"packages": packages, "approve": True})
+                    check("POST /apply (batch)", applied == 200,
+                          f"(status {applied}, packages={packages})")
+                    if applied == 200:
+                        verif = _http_post(url + "/verify", {})
+                        check("POST /verify (re-scan)", verif == 200,
+                              f"(status {verif})")
+                else:
+                    _print("  [SKIP] apply/verify (no remediable packages)")
             else:
                 _print("  [SKIP] propose (no findings in scan)")
     else:

@@ -679,7 +679,7 @@ function renderRemediationActions(actions, package, items){
                   : 'Review the remaining findings, apply more fixes, or reset.');
                 render();
               })
-              .catch(e=>{ stopVerifyPoll(); vStatus.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
+              .catch(e=>{ stopVerifyPoll(); vStatus.textContent='verify failed: '+e.message; renderVerificationError(e.message); verifyBtn.disabled=false; });
           });
           stopPoll();
           showNextAction('Verify the changes.');
@@ -751,7 +751,7 @@ function renderBatchApply(packages, section){
                 : 'Review the remaining findings, apply more fixes, or reset.');
               render();
             })
-            .catch(e=>{ stopVerifyPoll(); vStatus.textContent='verify failed: '+e.message; verifyBtn.disabled=false; });
+            .catch(e=>{ stopVerifyPoll(); vStatus.textContent='verify failed: '+e.message; renderVerificationError(e.message); verifyBtn.disabled=false; });
         });
         stopPoll();
         showNextAction('Verify the changes.');
@@ -760,6 +760,22 @@ function renderBatchApply(packages, section){
       .catch(e=>{ stopPoll(); status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
   });
   section.appendChild(wrap);
+}
+
+// Show a verification error in the main "After-scan verification" section so a
+// failed verify never leaves the panel showing the stale baseline "not_run"
+// status — the user sees exactly why verification could not be completed.
+function renderVerificationError(msg){
+  const vsec=document.getElementById('verification');
+  vsec.innerHTML='';
+  vsec.appendChild(textEl('h2',null,'After-scan verification'));
+  const card=el('div',['class','verif','not_run']);
+  card.appendChild(textEl('div',['class','note error'],
+    'Verification could not be completed: '+msg));
+  card.appendChild(textEl('div',['class','note'],
+    'The report above still reflects the baseline (pre-fix) scan. ' +
+    'Re-run verify or reset the session.'));
+  vsec.appendChild(card);
 }
 
 function renderVerification(){

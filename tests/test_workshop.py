@@ -903,6 +903,51 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
         self.assertEqual(verification["summary"]["unchanged_count"], 0)
         self.assertEqual(verification["summary"]["regression_count"], 0)
 
+    def test_batch_apply_then_verify_resolves_all_advisories(self):
+        # The dashboard's primary path for interdependent packages: a batch
+        # apply (single lock regeneration) followed by a re-scan that reconciles
+        # the baseline. This mirrors the "Approve and apply selected" + "Verify"
+        # buttons and guards the full apply -> verify path end to end.
+        status, body = self._request("POST", "/upload", {
+            "lockfile_name": "uv.lock",
+            "lockfile_b64": b64(LOCKFILE_TEXT),
+            "manifest_name": "pyproject.toml",
+            "manifest_b64": b64(MANIFEST_TEXT),
+        })
+        self.assertEqual(status, 200)
+
+        # Scan (first scanner call: two packages, one advisory each).
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        side_effect=[OSV_JSON_TWO_PACKAGES,
+                                     OSV_JSON_AFTER_FIX]):
+            status, body = self._request("POST", "/scan")
+            self.assertEqual(status, 200)
+
+            # Batch-apply both packages with an explicit approval.
+            with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+                run.return_value = mock.Mock(returncode=0, stderr="")
+                status, body = self._request("POST", "/apply", {
+                    "packages": ["alpha", "beta"],
+                    "approve": True,
+                })
+            self.assertEqual(status, 200)
+            self.assertEqual(body["status"], "applied")
+            self.assertEqual(body["package"], ["alpha", "beta"])
+            self.assertEqual(body["target_versions"], ["1.1.0", "2.1.0"])
+            self.assertTrue(body["lockfile_regenerated"])
+            # Exactly one lock regeneration for the whole batch.
+            self.assertEqual(run.call_count, 1)
+
+            # Verify: the second scanner call returns a clean scan, so both
+            # baseline advisories are resolved (never asserted otherwise).
+            status, body = self._request("POST", "/verify")
+            self.assertEqual(status, 200)
+            verification = body["remediation"]["verification"]
+            self.assertEqual(verification["status"], "verified")
+            self.assertEqual(verification["summary"]["resolved_count"], 2)
+            self.assertEqual(verification["summary"]["unchanged_count"], 0)
+            self.assertEqual(verification["summary"]["regression_count"], 0)
+
     def test_original_repository_files_untouched_after_workflow(self):
         # The originals in the repository (test fixtures) must be byte-for-byte
         # unchanged after the full upload/scan/apply/verify workflow runs on
