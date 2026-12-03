@@ -167,11 +167,51 @@ def _apply_model_settings(base_url: Optional[str], model: Optional[str],
     }
 
 
-def _test_model_endpoint(base_url: str, model: str, api_key: str) -> Dict[str, Any]:
+# A cold-starting local model (e.g. llama.cpp) can take a long time to answer
+# its *first* inference request while the weights load into memory. The
+# "Test connection" probe therefore uses a generous, configurable timeout
+# (180 s by default) instead of a hard-coded 5 s, so a slow-but-reachable
+# endpoint is not reported as broken. Model *listing* (fetch_models) keeps its
+# own shorter default so the dropdown populates quickly.
+_MODEL_TEST_TIMEOUT_S = 180.0
+
+
+def _timeout_message(timeout_s: float) -> str:
+    """Message shown when the test request times out: the model may still be loading."""
+    return (
+        f"no response within {timeout_s:g}s — the model may still be loading "
+        "(cold start). It usually responds on the next request."
+    )
+
+
+def _is_timeout_reason(reason: Any) -> bool:
+    """True when a ``URLError`` reason is a socket/transport timeout."""
+    if isinstance(reason, TimeoutError):
+        return True
+    return "timed out" in str(reason).lower()
+
+
+def _test_model_endpoint(base_url: str, model: str, api_key: str,
+                         timeout_s: float = _MODEL_TEST_TIMEOUT_S,
+                         transport=None) -> Dict[str, Any]:
     """Lightweight connectivity test against an OpenAI-compatible endpoint.
 
-    Issues a single minimal /v1/chat/completions request with a short timeout.
-    Returns ``{"connected": bool, "message": str}`` — never echoes the API key.
+    Issues a single minimal /v1/chat/completions request. A 200 means the
+    endpoint is reachable and the selected model responds; anything else
+    (non-2xx, connection error, timeout, malformed body) is reported as not
+    connected. Returns ``{"connected": bool, "message": str}`` — never echoes
+    the API key.
+
+    ``timeout_s`` bounds the request. A cold-starting model (e.g. llama.cpp)
+    can take well over a few seconds to answer its first request while the
+    weights load into memory, so the default is generous (180 s) and the value
+    is configurable. A timeout is reported as a *distinct* condition — "the
+    model may still be loading" — rather than a generic connection failure, so
+    the UI can prompt the user to retry.
+
+    ``transport`` is an optional ``req -> response`` seam (mirroring
+    ``src.explanation.local_model.fetch_models``) used by tests; when it is
+    None the real ``urllib.request.urlopen`` is used.
     """
     if not base_url:
         return {"connected": False, "message": "no endpoint URL provided"}
@@ -190,14 +230,22 @@ def _test_model_endpoint(base_url: str, model: str, api_key: str) -> Dict[str, A
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        if transport is None:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                code = getattr(resp, "status", None) or getattr(resp, "code", 200)
+        else:
+            resp = transport(req)
             code = getattr(resp, "status", None) or getattr(resp, "code", 200)
-            if int(code) == 200:
-                return {"connected": True, "message": "endpoint reachable and responded OK"}
-            return {"connected": False, "message": f"endpoint returned status {code}"}
+        if int(code) == 200:
+            return {"connected": True, "message": "endpoint reachable and responded OK"}
+        return {"connected": False, "message": f"endpoint returned status {code}"}
     except urllib.error.HTTPError as exc:
         return {"connected": False, "message": f"endpoint returned status {exc.code}"}
+    except TimeoutError:
+        return {"connected": False, "message": _timeout_message(timeout_s)}
     except urllib.error.URLError as exc:
+        if _is_timeout_reason(getattr(exc, "reason", None)):
+            return {"connected": False, "message": _timeout_message(timeout_s)}
         return {"connected": False, "message": f"could not reach endpoint: {exc.reason}"}
     except Exception as exc:  # noqa: BLE001 - any transport failure is a failed test
         return {"connected": False, "message": f"test failed: {exc}"}
@@ -312,11 +360,16 @@ class _ReportHandler(BaseHTTPRequestHandler):
         if path == "/model/test":
             # Fall back to the configured environment values for anything the
             # form cannot provide — in particular the API key, which is never
-            # displayed or pre-filled in the form.
+            # displayed or pre-filled in the form. The test timeout is
+            # configurable (180 s default) so a cold-starting model is not
+            # reported as broken; a request that omits timeout_s keeps the
+            # default.
+            timeout_s = body.get("timeout_s")
             self._send_json(200, _test_model_endpoint(
                 body.get("base_url") or os.environ.get("OPENAI_BASE_URL", ""),
                 body.get("model") or os.environ.get("OPENAI_MODEL", ""),
                 body.get("api_key") or os.environ.get("OPENAI_API_KEY", ""),
+                timeout_s=float(timeout_s) if timeout_s else _MODEL_TEST_TIMEOUT_S,
             ))
             return
         if path == "/models":

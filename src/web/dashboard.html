@@ -866,18 +866,24 @@ function renderSettings(){
   const statusEl=textEl('div',['class','note'],'');
   panel.appendChild(statusEl);
   testBtn.addEventListener('click',()=>{
-    statusEl.textContent='testing…';
+    // A cold-starting model can take a long time to answer its first request.
+    // Show a "starting / waiting" status while the test runs (up to the
+    // server's configurable timeout) and keep the UI responsive — the request
+    // is async, so the page stays interactive the whole time.
+    testBtn.disabled=true;
+    statusEl.textContent='Starting model / waiting for response…';
     post('/model/test',{
       base_url:baseInput.value.trim(),
       model:modelSelect.value,
-      api_key:keyInput.value
+      api_key:***
     })
       .then(r=>{
+        testBtn.disabled=false;
         statusEl.textContent=r.connected
           ? 'connection OK: '+r.message
           : 'connection failed: '+r.message;
       })
-      .catch(e=>{ statusEl.textContent='test failed: '+e.message; });
+      .catch(e=>{ testBtn.disabled=false; statusEl.textContent='test failed: '+e.message; });
   });
   fetchBtn.addEventListener('click',()=>{
     fetchBtn.disabled=true;
