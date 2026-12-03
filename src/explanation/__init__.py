@@ -40,6 +40,7 @@ from .local_model import (
     LocalModelConfig,
     OpenAILocalClient,
     explain as explain_local,
+    summarize as summarize_local,
 )
 
 __all__ = [
@@ -52,6 +53,7 @@ __all__ = [
     "LocalModelConfig",
     "LocalModelError",
     "explain_local",
+    "summarize_local",
 ]
 
 

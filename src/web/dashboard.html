@@ -80,6 +80,15 @@
     padding:12px 14px}
   .agent h2{margin:0 0 8px}
   .narrative{font-size:.92rem;margin:0 0 10px}
+  .narrative h1{font-size:1.05rem;margin:0 0 6px}
+  .narrative h2{font-size:.95rem;margin:8px 0 4px}
+  .narrative h3{font-size:.9rem;margin:8px 0 4px;color:var(--accent)}
+  .narrative p{margin:0 0 6px}
+  .narrative ul{margin:0 0 6px;padding-left:18px}
+  .narrative li{margin:0 0 4px}
+  .narrative code{background:#10151c;border:1px solid var(--edge);border-radius:4px;
+    padding:1px 5px;font-size:.85em;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .narrative strong{font-weight:700}
   .evidence{list-style:none;padding:0;margin:0 0 8px}
   .evidence li{font-size:.82rem;color:var(--muted);margin:0 0 6px;padding-left:14px;
     position:relative}
@@ -109,6 +118,13 @@
   input[type=textarea].batch-approval{background:#10151c;border:1px solid var(--edge);
     color:var(--text);border-radius:6px;padding:6px 8px;font-size:.82rem;font-family:inherit;
     width:100%;min-height:70px;margin-top:8px}
+  /* Settings (model endpoint) */
+  .settings-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+  .settings-label{color:var(--muted);font-size:.85rem;min-width:130px}
+  .settings-input{background:#10151c;border:1px solid var(--edge);color:var(--text);
+    border-radius:6px;padding:6px 8px;font-size:.82rem;font-family:inherit;flex:1;min-width:220px}
+  .settings-input[type=checkbox]{flex:none;min-width:0;accent-color:var(--accent)}
+  .settings-actions{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
   .verif{background:var(--card);border:1px solid var(--edge);border-radius:10px;
     padding:12px 14px}
   .verif.not_run{border-color:#6b4446;background:#1b1417}
@@ -137,6 +153,7 @@
   <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="overview">Overview</button>
     <button class="tab" data-tab="remediation">Remediation</button>
+    <button class="tab" data-tab="settings">Settings</button>
   </nav>
 
   <div class="tabpanel active" id="tab-overview">
@@ -194,6 +211,17 @@
     <div class="section" id="verification"></div>
   </div>
 
+  <div class="tabpanel" id="tab-settings">
+    <div class="section">
+      <h2>Model endpoint</h2>
+      <p class="note">Optional local model (OpenAI-compatible endpoint) for plain-language
+        explanations. The endpoint is shown; the API key is never displayed.
+        Settings persist locally and take effect immediately — no restart
+        required.</p>
+      <div id="settings-panel"></div>
+    </div>
+  </div>
+
   <div id="ai-note"></div>
   <div class="footer" id="footer"></div>
 </div>
@@ -228,6 +256,45 @@ function badge(kind){
 }
 function esc(s){return s==null?'':String(s);}
 function fmtScore(v){return v==null?'—':Number(v).toFixed(2);}
+
+// Minimal, safe Markdown renderer for the agent narrative (headings, bullet
+// lists, bold/italic, inline code). HTML-escapes the source first so model
+// output can never inject markup. No external dependency: the dashboard is a
+// self-contained offline page.
+function renderMarkdown(md){
+  const escape=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const inline=s=>s
+    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+    .replace(/`([^`]+)`/g,'<code>$1</code>')
+    .replace(/\*([^*\n]+)\*/g,'<em>$1</em>');
+  const lines=String(md||'').split(/\r?\n/);
+  let html='';
+  let inList=false;
+  lines.forEach(line=>{
+    const trimmed=line.trim();
+    if(trimmed===''){
+      if(inList){ html+='</ul>'; inList=false; }
+      return;
+    }
+    const h=trimmed.match(/^(#{1,6})\s+(.*)$/);
+    if(h){
+      if(inList){ html+='</ul>'; inList=false; }
+      html+='<h'+h[1].length+'>'+inline(escape(h[2]))+'</h'+h[1].length+'>';
+      return;
+    }
+    const li=trimmed.match(/^[-*+]\s+(.*)$/);
+    if(li){
+      if(!inList){ html+='<ul>'; inList=true; }
+      html+='<li>'+inline(escape(li[1]))+'</li>';
+      return;
+    }
+    if(inList){ html+='</ul>'; inList=false; }
+    html+='<p>'+inline(escape(trimmed))+'</p>';
+  });
+  if(inList) html+='</ul>';
+  return html;
+}
 
 // Severity label: mirrors src/web/osv_normalizer.severity_label (9.0/7.0/4.0).
 // null / missing score -> "unknown" (never fabricated).
@@ -281,6 +348,7 @@ document.getElementById("tabs").addEventListener("click", function (e) {
   btn.classList.add("active");
   document.getElementById("tab-overview").classList.toggle("active", tab === "overview");
   document.getElementById("tab-remediation").classList.toggle("active", tab === "remediation");
+  document.getElementById("tab-settings").classList.toggle("active", tab === "settings");
 });
 
 function render(){
@@ -578,29 +646,19 @@ function renderRemediationActions(actions, package, items){
     actions.appendChild(textEl('div',['class','note'],'affected: '+proposal.advisories.map(a=>a.vulnerability_id).join(', ')));
     actions.appendChild(textEl('div',['class','note'],'target version: '+proposal.target_version));
     const row=el('div',['class','row']);
-    // The approval input starts EMPTY: the user must type the exact approval
-    // string (shown below) before Apply is enabled. The server re-checks the
-    // approval against the proposal, so the UI gate is not the only one.
-    const approvalInput=textEl('input',['class','approval']);
-    approvalInput.setAttribute('placeholder','paste the approval');
-    row.appendChild(approvalInput);
-    const applyBtn=el('button',['class','act'],'Apply');
-    applyBtn.disabled=true;
-    approvalInput.addEventListener('input',()=>{
-      applyBtn.disabled = approvalInput.value.trim()!==expectedApproval(proposal);
-    });
-    row.appendChild(applyBtn);
+    // "Approve and apply": the explicit user confirmation (approve=true). The
+    // server still checks the target version against its proposal, so the
+    // button is not the only gate. The approval text is no longer typed by hand.
+    const approveBtn=el('button',['class','act ok'],'Approve and apply');
+    row.appendChild(approveBtn);
     actions.appendChild(row);
-    actions.appendChild(textEl('div',['class','note'],
-      'type exactly: '+expectedApproval(proposal)));
     const status=el('div',['class','note']);
-    row.appendChild(status);
     actions.appendChild(status);
-    applyBtn.addEventListener('click',()=>{
-      applyBtn.disabled=true;
+    approveBtn.addEventListener('click',()=>{
+      approveBtn.disabled=true;
       status.textContent='applying…';
       const stopPoll=startProgressPoll(status);
-      post('/apply',{package:package,target_version:proposal.target_version,approval:approvalInput.value.trim()})
+      post('/apply',{package:package,target_version:proposal.target_version,approve:true})
         .then(res=>{
           applied[package]={status:res.status,target:proposal.target_version,diff:res.diff};
           status.textContent='applied. lockfile regenerated: '+(res.lockfile_regenerated?'yes':'no').toLowerCase();
@@ -626,21 +684,9 @@ function renderRemediationActions(actions, package, items){
           stopPoll();
           showNextAction('Verify the changes.');
         })
-        .catch(e=>{ stopPoll(); status.textContent='apply failed: '+e.message; applyBtn.disabled=false; });
+        .catch(e=>{ stopPoll(); status.textContent='apply failed: '+e.message; approveBtn.disabled=false; });
     });
   }).catch(e=>{ statusEl.textContent='could not propose: '+e.message; });
-}
-
-function expectedApproval(proposal){
-  return 'APPROVED '+proposal.package_name+'=='+proposal.target_version;
-}
-
-function approvalCovers(approvalText, expectedLines){
-  // True when the approval text contains one exact line per expected approval
-  // (case-insensitive, as the server checks). Empty text covers nothing.
-  if(!expectedLines.length) return false;
-  const lines=String(approvalText||'').split(/\r?\n/).map(l=>l.trim().toUpperCase()).filter(Boolean);
-  return expectedLines.every(e=>lines.includes(e.toUpperCase()));
 }
 
 function renderBatchApply(packages, section){
@@ -667,27 +713,23 @@ function renderBatchApply(packages, section){
     section.appendChild(wrap);
     return;
   }
-  const approvalInput=textEl('textarea',['class','batch-approval']);
-  approvalInput.setAttribute('placeholder','type the exact approval lines for every selected package');
-  wrap.appendChild(approvalInput);
-  const applyBtn=el('button',['class','act'],'Apply selected');
+  const applyBtn=el('button',['class','act ok'],'Approve and apply selected');
   applyBtn.disabled=true;
   wrap.appendChild(applyBtn);
   const status=textEl('div',['class','note']);
   wrap.appendChild(status);
   const refresh=()=>{
     const selected=checks.filter(c=>c.cb.checked);
-    const expected=selected.map(c=>expectedApproval({package_name:c.name,target_version:c.target}));
-    applyBtn.disabled=selected.length===0 || !approvalCovers(approvalInput.value, expected);
+    applyBtn.disabled=selected.length===0;
   };
   checks.forEach(c=>c.cb.addEventListener('change',refresh));
-  approvalInput.addEventListener('input',refresh);
+  refresh();
   applyBtn.addEventListener('click',()=>{
     applyBtn.disabled=true;
     const selected=checks.filter(c=>c.cb.checked);
     status.textContent='applying…';
     const stopPoll=startProgressPoll(status);
-    post('/apply',{packages:selected.map(c=>c.name),approval:approvalInput.value.trim()})
+    post('/apply',{packages:selected.map(c=>c.name),approve:true})
       .then(res=>{
         selected.forEach(c=>{ applied[c.name]={status:res.status,target:c.target,diff:res.diff}; });
         status.textContent='applied. lockfile regenerated: '+(res.lockfile_regenerated?'yes':'no').toLowerCase();
@@ -761,12 +803,87 @@ function renderVerification(){
 function modelNoteText(){
   if(!modelConfig) return null;
   if(modelConfig.model_active){
-    return 'local model active (OpenAI-compatible endpoint configured); explanations may be supplied by the model, with a deterministic fallback per finding.';
+    return 'Model endpoint: active ('+(modelConfig.base_url||'endpoint')+' · '+(modelConfig.model||'model')+'). The model supplies explanations, with a deterministic fallback per finding.';
   }
   if(modelConfig.use_model){
-    return 'local model requested but not configured: set OPENAI_BASE_URL (e.g. http://127.0.0.1:8080 for a local llama.cpp server) and OPENAI_API_KEY, then restart with --model ON. Explanations use the deterministic fallback.';
+    return 'Model endpoint: requested but not configured. Set the endpoint URL and API key in the Settings tab (or uncheck "Use local model"). Explanations use the deterministic fallback.';
   }
-  return 'no local model (deterministic, scanner-grounded explanations). To connect an OpenAI-compatible local model: set OPENAI_BASE_URL and OPENAI_API_KEY, then restart with --model ON.';
+  return 'Model endpoint: not enabled (deterministic, scanner-grounded explanations). Enable a local model from the Settings tab.';
+}
+
+function renderSettings(){
+  const panel=document.getElementById('settings-panel');
+  panel.innerHTML='';
+  const cfg=modelConfig||{};
+  const row=(labelText, input)=>{
+    const r=el('div',['class','settings-row']);
+    r.appendChild(textEl('label',['class','settings-label'],labelText));
+    r.appendChild(input);
+    panel.appendChild(r);
+    return r;
+  };
+  const baseInput=textEl('input',null,'');
+  baseInput.setAttribute('type','text');
+  baseInput.setAttribute('class','settings-input');
+  baseInput.setAttribute('placeholder','e.g. http://127.0.0.1:8080');
+  baseInput.value=cfg.base_url||'';
+  row('Endpoint URL (base URL)', baseInput);
+  const modelInput=textEl('input',null,'');
+  modelInput.setAttribute('type','text');
+  modelInput.setAttribute('class','settings-input');
+  modelInput.setAttribute('placeholder','e.g. llama3.1:8b');
+  modelInput.value=cfg.model||'';
+  row('Model name', modelInput);
+  const keyInput=textEl('input',null,'');
+  keyInput.setAttribute('type','password');
+  keyInput.setAttribute('class','settings-input');
+  keyInput.setAttribute('placeholder','your API key');
+  row('API key', keyInput);
+  const useModelInput=textEl('input',null,'');
+  useModelInput.setAttribute('type','checkbox');
+  useModelInput.checked=!!cfg.use_model;
+  row('Use local model for explanations', useModelInput);
+  const actions=el('div',['class','settings-actions']);
+  const testBtn=el('button',['class','act'],'Test connection');
+  const saveBtn=el('button',['class','act ok'],'Save settings');
+  actions.appendChild(testBtn);
+  actions.appendChild(saveBtn);
+  panel.appendChild(actions);
+  const statusEl=textEl('div',['class','note'],'');
+  panel.appendChild(statusEl);
+  testBtn.addEventListener('click',()=>{
+    statusEl.textContent='testing…';
+    post('/model/test',{
+      base_url:baseInput.value.trim(),
+      model:modelInput.value.trim(),
+      api_key:keyInput.value
+    })
+      .then(r=>{
+        statusEl.textContent=r.connected
+          ? 'connection OK: '+r.message
+          : 'connection failed: '+r.message;
+      })
+      .catch(e=>{ statusEl.textContent='test failed: '+e.message; });
+  });
+  saveBtn.addEventListener('click',()=>{
+    statusEl.textContent='saving…';
+    post('/settings',{
+      base_url:baseInput.value.trim(),
+      model:modelInput.value.trim(),
+      api_key:keyInput.value,
+      use_model:useModelInput.checked
+    })
+      .then(cfg2=>{
+        modelConfig=cfg2;
+        renderAgent();
+        baseInput.value=cfg2.base_url||'';
+        modelInput.value=cfg2.model||'';
+        useModelInput.checked=cfg2.use_model;
+        keyInput.value='';
+        statusEl.textContent='settings saved. Model active: '+(cfg2.model_active?'yes':'no');
+      })
+      .catch(e=>{ statusEl.textContent='save failed: '+e.message; });
+  });
 }
 
 function renderAgent(){
@@ -776,7 +893,9 @@ function renderAgent(){
   if(modelNote) panel.appendChild(textEl('div',['class','note'],modelNote));
   if(agentReport){
     const ar=agentReport;
-    panel.appendChild(textEl('div',['class','narrative'],ar.narrative||'(no narrative)'));
+    const narrDiv=el('div',['class','narrative']);
+    narrDiv.innerHTML=ar.narrative ? renderMarkdown(ar.narrative) : '(no narrative)';
+    panel.appendChild(narrDiv);
     if(ar.evidence&&Array.isArray(ar.evidence.steps)){
       const ul=el('ul',['class','evidence']);
       ar.evidence.steps.forEach(s=>{
@@ -1023,8 +1142,8 @@ fetch('/snapshot',{method:'POST',headers:{'Content-Type':'application/json'},bod
 // back to deterministic text.
 fetch('/model')
   .then(r=>{if(!r.ok)throw new Error('status '+r.status);return r.json();})
-  .then(j=>{modelConfig=j; renderAgent();})
-  .catch(()=>{ /* no /model endpoint: keep the deterministic note */ });
+  .then(j=>{modelConfig=j; renderAgent(); renderSettings();})
+  .catch(()=>{ modelConfig=null; renderAgent(); renderSettings(); });
 </script>
 </body>
 </html>

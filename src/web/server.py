@@ -59,6 +59,8 @@ import json
 import logging
 import os
 import sys
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 
@@ -88,6 +90,117 @@ def _resolve_report_path(report_arg: Optional[str]) -> str:
 def _resolve_dashboard_path() -> str:
     return os.path.abspath(os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "dashboard.html"))
+
+
+# ---------------------------------------------------------------------------
+# Model endpoint settings (in-app; the user never edits env vars or relaunches)
+# ---------------------------------------------------------------------------
+def _settings_path() -> str:
+    """Local path where model settings are persisted (never in the repo)."""
+    return os.path.join(os.path.expanduser("~"), ".recon-dg", "settings.json")
+
+
+def _load_settings() -> Dict[str, Any]:
+    """Read persisted model settings (best-effort; returns {} on any failure)."""
+    try:
+        with open(_settings_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_settings(data: Dict[str, Any]) -> None:
+    """Persist model settings locally.
+
+    The API key is written to the file so it survives restarts, but it is
+    never displayed or logged by the server or the dashboard. The file is
+    restricted to the owning user (0600).
+    """
+    try:
+        os.makedirs(os.path.dirname(_settings_path()), exist_ok=True)
+        with open(_settings_path(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.chmod(_settings_path(), 0o600)
+    except Exception:
+        # Persistence is best-effort: the in-process environment is the source
+        # of truth for the running session. A failed write must not break the
+        # settings endpoint.
+        logger.warning("could not persist model settings", exc_info=True)
+
+
+def _apply_model_settings(base_url: Optional[str], model: Optional[str],
+                          api_key: Optional[str], use_model: bool) -> Dict[str, Any]:
+    """Apply model settings to the process environment.
+
+    The model client is built at call time (in ``Workshop.analyze``) and reads
+    ``OPENAI_BASE_URL`` / ``OPENAI_API_KEY`` / ``OPENAI_MODEL`` from the
+    environment, so setting these here takes effect immediately — no restart
+    with ``--model ON`` is required.  ``None`` leaves a value unchanged; an
+    empty string clears it.  Returns the new model status (booleans plus the
+    non-secret endpoint/model names; the API key is never returned).
+    """
+    if base_url is not None:
+        if base_url:
+            os.environ["OPENAI_BASE_URL"] = base_url
+        else:
+            os.environ.pop("OPENAI_BASE_URL", None)
+    if model is not None:
+        if model:
+            os.environ["OPENAI_MODEL"] = model
+        else:
+            os.environ.pop("OPENAI_MODEL", None)
+    if api_key is not None:
+        if api_key:
+            os.environ["OPENAI_API_KEY"] = api_key
+        else:
+            os.environ.pop("OPENAI_API_KEY", None)
+    base_url_set = bool(os.environ.get("OPENAI_BASE_URL"))
+    api_key_set = bool(os.environ.get("OPENAI_API_KEY"))
+    return {
+        "use_model": bool(use_model),
+        "base_url": os.environ.get("OPENAI_BASE_URL", ""),
+        "model": os.environ.get("OPENAI_MODEL", ""),
+        "base_url_set": base_url_set,
+        "api_key_set": api_key_set,
+        "model_active": bool(use_model) and base_url_set and api_key_set,
+    }
+
+
+def _test_model_endpoint(base_url: str, model: str, api_key: str) -> Dict[str, Any]:
+    """Lightweight connectivity test against an OpenAI-compatible endpoint.
+
+    Issues a single minimal /v1/chat/completions request with a short timeout.
+    Returns ``{"connected": bool, "message": str}`` — never echoes the API key.
+    """
+    if not base_url:
+        return {"connected": False, "message": "no endpoint URL provided"}
+    endpoint = base_url.rstrip("/") + "/v1/chat/completions"
+    body = {
+        "model": model or "gpt-3.5-turbo",
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1,
+        "stream": False,
+    }
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {api_key or ''}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            code = getattr(resp, "status", None) or getattr(resp, "code", 200)
+            if int(code) == 200:
+                return {"connected": True, "message": "endpoint reachable and responded OK"}
+            return {"connected": False, "message": f"endpoint returned status {code}"}
+    except urllib.error.HTTPError as exc:
+        return {"connected": False, "message": f"endpoint returned status {exc.code}"}
+    except urllib.error.URLError as exc:
+        return {"connected": False, "message": f"could not reach endpoint: {exc.reason}"}
+    except Exception as exc:  # noqa: BLE001 - any transport failure is a failed test
+        return {"connected": False, "message": f"test failed: {exc}"}
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +243,7 @@ class _ReportHandler(BaseHTTPRequestHandler):
     workshop: Optional["Workshop"] = None
     model_config: Dict[str, Any] = {
         "use_model": False, "base_url_set": False, "api_key_set": False,
-        "model_active": False,
+        "model_active": False, "base_url": "", "model": "",
     }
 
     # Class attributes are set in _build_server before the server starts, so
@@ -164,20 +277,16 @@ class _ReportHandler(BaseHTTPRequestHandler):
         elif path == "/progress" and self.workshop is not None:
             self._send_json(200, {"progress": self.workshop.progress})
         elif path == "/model":
-            # Model endpoint status (booleans only; the base URL and API key are
-            # never echoed to the client). Served in both read-only and workshop
-            # mode so the dashboard can surface the configuration state.
+            # Model endpoint status. The endpoint URL and model name are
+            # returned so the dashboard can show "Model endpoint: ..."; the
+            # API key is never echoed to the client. Served in both read-only
+            # and workshop mode so the dashboard can surface the config state.
             self._send_json(200, self.model_config)
         else:
             self._send(404, "text/plain; charset=utf-8", b"Not Found")
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
-        if self.workshop is None:
-            self._send(
-                501, "application/json; charset=utf-8",
-                json.dumps({"error": "workshop session not attached (read-only server)"}).encode("utf-8"))
-            return
         # Read the body, capped at _MAX_BODY_BYTES (10 MB).
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -194,6 +303,26 @@ class _ReportHandler(BaseHTTPRequestHandler):
             return
         if not isinstance(body, dict):
             self._send_json(400, {"error": "request body must be a JSON object"})
+            return
+        # Model settings and the connection test work in both workshop and
+        # read-only modes (they do not require a session).
+        if path == "/settings":
+            self._send_json(200, self._handle_settings(body))
+            return
+        if path == "/model/test":
+            # Fall back to the configured environment values for anything the
+            # form cannot provide — in particular the API key, which is never
+            # displayed or pre-filled in the form.
+            self._send_json(200, _test_model_endpoint(
+                body.get("base_url") or os.environ.get("OPENAI_BASE_URL", ""),
+                body.get("model") or os.environ.get("OPENAI_MODEL", ""),
+                body.get("api_key") or os.environ.get("OPENAI_API_KEY", ""),
+            ))
+            return
+        if self.workshop is None:
+            self._send(
+                501, "application/json; charset=utf-8",
+                json.dumps({"error": "workshop session not attached (read-only server)"}).encode("utf-8"))
             return
         try:
             if path == "/upload":
@@ -220,6 +349,7 @@ class _ReportHandler(BaseHTTPRequestHandler):
                     package=body.get("packages") or body.get("package"),
                     target_version=body.get("target_version"),
                     approval=body.get("approval"),
+                    approve=bool(body.get("approve", False)),
                 ))
             elif path == "/verify":
                 self._send_json(200, self.workshop.verify())
@@ -236,6 +366,32 @@ class _ReportHandler(BaseHTTPRequestHandler):
             logger.exception("workshop operation failed: %s", exc)
             self._send_json(500, {"error": str(exc)})
 
+    # Apply in-app model settings: update the process environment, the
+    # workshop's use_model flag, the /model status, and persist to the local
+    # settings file. Returns the new model status (never the API key).
+    def _handle_settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        base_url = body.get("base_url")
+        model = body.get("model")
+        api_key = body.get("api_key")
+        use_model = body.get("use_model")
+        # Only treat explicitly-provided values as changes: None leaves the
+        # current environment value unchanged; "" clears it. For the API key,
+        # the form never pre-fills it, so an empty field arrives as null and
+        # preserves the existing key (clear it explicitly via api_key: "").
+        if use_model is None:
+            use_model = self.model_config.get("use_model", False)
+        cfg = _apply_model_settings(base_url, model, api_key, use_model)
+        if self.workshop is not None:
+            self.workshop.use_model = cfg["use_model"]
+        self.model_config.update(cfg)
+        _save_settings({
+            "base_url": os.environ.get("OPENAI_BASE_URL", ""),
+            "model": os.environ.get("OPENAI_MODEL", ""),
+            "api_key": os.environ.get("OPENAI_API_KEY", ""),
+            "use_model": cfg["use_model"],
+        })
+        return cfg
+
     # Quiet the default per-request log lines (the server prints its own banner).
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -247,11 +403,13 @@ def _build_server(host: str, port: int, report_path: str, use_model: bool,
     report_bytes = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8")
     with open(_resolve_dashboard_path(), "rb") as f:
         dashboard_bytes = f.read()
-    # Model endpoint status (booleans only — the base URL and API key are never
-    # echoed to the client). "model_active" is the condition under which the
-    # explanation layer actually uses the local model: the --model ON flag AND
-    # both credentials present.
-    base_url_set = bool(os.environ.get("OPENAI_BASE_URL"))
+    # Model endpoint status. The base URL and model name are shown (they are
+    # user-provided, not secrets); the API key is never echoed to the client.
+    # "model_active" is the condition under which the explanation layer actually
+    # uses the local model: use_model AND both credentials present.
+    base_url = os.environ.get("OPENAI_BASE_URL", "")
+    model = os.environ.get("OPENAI_MODEL", "")
+    base_url_set = bool(base_url)
     api_key_set = bool(os.environ.get("OPENAI_API_KEY"))
     _ReportHandler.report_bytes = report_bytes
     _ReportHandler.dashboard_bytes = dashboard_bytes
@@ -259,6 +417,8 @@ def _build_server(host: str, port: int, report_path: str, use_model: bool,
     _ReportHandler.workshop = workshop
     _ReportHandler.model_config = {
         "use_model": use_model,
+        "base_url": base_url,
+        "model": model,
         "base_url_set": base_url_set,
         "api_key_set": api_key_set,
         "model_active": use_model and base_url_set and api_key_set,
@@ -298,6 +458,17 @@ def main(argv: Optional[list] = None) -> int:
 
     report_path = _resolve_report_path(args.report)
     use_model = args.model.upper() == "ON"
+    # Load persisted model settings (cross-restart). The --model flag is the
+    # default; a persisted use_model overrides it. The endpoint/model/key are
+    # applied to the environment so the model client (built at call time) picks
+    # them up without needing to relaunch with --model ON.
+    saved = _load_settings()
+    if saved:
+        _apply_model_settings(saved.get("base_url"), saved.get("model"),
+                              saved.get("api_key"),
+                              saved.get("use_model", use_model))
+        if "use_model" in saved:
+            use_model = bool(saved["use_model"])
     workshop = None if args.read_only else Workshop(use_model=use_model)
     try:
         server = _build_server(args.host, args.port, report_path, use_model,

@@ -1065,10 +1065,11 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
 
 
 class WorkshopModelConfigTests(unittest.TestCase):
-    """The /model endpoint exposes the model-endpoint configuration as booleans
-    only (the endpoint URL and API key are never echoed to the client), and
-    ``model_active`` is true only when ``--model ON`` and both
-    ``OPENAI_BASE_URL`` and ``OPENAI_API_KEY`` are configured."""
+    """The /model endpoint exposes the model-endpoint configuration. The endpoint
+    URL and model name are returned so the dashboard can show the configured
+    endpoint, but the API key is never echoed to the client. ``model_active`` is
+    true only when the local model is enabled and both an endpoint URL and an
+    API key are configured."""
 
     def _serve_with_env(self, use_model, env):
         from src.web.server import _build_server
@@ -1104,7 +1105,7 @@ class WorkshopModelConfigTests(unittest.TestCase):
             self._stop(server, loop)
 
     def test_model_active_requires_flag_and_credentials(self):
-        secret = "***"
+        secret = "top-secret"
         endpoint = "http://127.0.0.1:9999"
         # Flag ON but no credentials -> not active.
         server, loop = self._serve_with_env(True, {})
@@ -1114,6 +1115,7 @@ class WorkshopModelConfigTests(unittest.TestCase):
             self.assertFalse(body["base_url_set"])
             self.assertFalse(body["api_key_set"])
             self.assertFalse(body["model_active"])
+            self.assertEqual(body["base_url"], "")
         finally:
             self._stop(server, loop)
         # Credentials but flag OFF -> not active.
@@ -1122,9 +1124,12 @@ class WorkshopModelConfigTests(unittest.TestCase):
         try:
             status, body = self._get_json(server, "/model")
             self.assertFalse(body["model_active"])
+            self.assertTrue(body["base_url_set"])
+            self.assertTrue(body["api_key_set"])
         finally:
             self._stop(server, loop)
-        # Flag ON + credentials -> active, and the response never echoes them.
+        # Flag ON + credentials -> active. The endpoint URL is returned so the
+        # UI can show "Model endpoint: ...", but the API key is never echoed.
         server, loop = self._serve_with_env(
             True, {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": secret})
         try:
@@ -1132,9 +1137,9 @@ class WorkshopModelConfigTests(unittest.TestCase):
             self.assertTrue(body["model_active"])
             self.assertTrue(body["base_url_set"])
             self.assertTrue(body["api_key_set"])
+            self.assertEqual(body["base_url"], endpoint)
             text = json.dumps(body)
             self.assertNotIn(secret, text)
-            self.assertNotIn(endpoint, text)
         finally:
             self._stop(server, loop)
 
@@ -1198,14 +1203,27 @@ class DashboardHtmlTests(unittest.TestCase):
         self.assertIn("renderSession();", self.html)
 
     def test_model_config_visible_in_agent_section(self):
-        # The agent section shows the model-endpoint configuration state
-        # (including a missing endpoint/key) instead of silently doing
-        # nothing.
+        # The Settings tab exposes the model endpoint as plain fields (endpoint,
+        # model, API key, toggle) with save/test actions, and the Agent section
+        # shows the configuration state (including a missing endpoint/key)
+        # instead of silently doing nothing. The endpoint URL is shown so the
+        # user can see what is configured; the API key is never displayed.
+        # Old env-var / "--model ON" instructions are gone — settings persist
+        # locally and take effect without a relaunch.
         self.assertIn("fetch('/model')", self.html)
         self.assertIn("function modelNoteText()", self.html)
-        self.assertIn("OPENAI_BASE_URL", self.html)
-        self.assertIn("OPENAI_API_KEY", self.html)
-        self.assertIn("--model ON", self.html)
+        self.assertIn("Endpoint URL (base URL)", self.html)
+        self.assertIn("Model name", self.html)
+        self.assertIn("API key", self.html)
+        self.assertIn("Use local model for explanations", self.html)
+        self.assertIn("Save settings", self.html)
+        self.assertIn("Test connection", self.html)
+        self.assertIn("The endpoint is shown; the API key is never displayed",
+                      self.html)
+        # No env-var or relaunch instructions remain in the UI.
+        self.assertNotIn("OPENAI_BASE_URL", self.html)
+        self.assertNotIn("OPENAI_API_KEY", self.html)
+        self.assertNotIn("--model ON", self.html)
 
     def test_progress_polling_cannot_overwrite_final_message(self):
         # An in-flight /progress response must not clobber the final status

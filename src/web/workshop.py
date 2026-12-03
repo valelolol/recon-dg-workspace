@@ -442,13 +442,26 @@ class Workshop:
     def analyze(self) -> dict:
         """Run the bounded agent investigation over the current scan.
 
-        Uses the grounded deterministic policy (no LLM, no network). Returns
-        the agent report (``narrative``, per-finding ``explanation``,
-        ``evidence`` trail, ``turns_used``/``max_turns``).
+        Uses the grounded deterministic investigation policy (the sequence of
+        tool calls is never invented by the model).  When the model endpoint is
+        configured (``use_model`` and OPENAI_BASE_URL/OPENAI_API_KEY set), the
+        model writes the plain-language *narrative* from grounded facts only;
+        otherwise the deterministic narrative is used.  The report carries
+        ``narrative_source`` (``"model"`` / ``"deterministic"``) and
+        ``model_active`` so the dashboard can label provenance.
         """
         if self.scan_result is None:
             raise WorkshopStateError("no scan yet; upload a lockfile and scan first")
-        agent = Agent(self.scan_result, max_turns=25, severity_threshold=7.0)
+        # Build the model client at call time so runtime setting changes (via
+        # the in-app settings screen / POST /settings) are picked up. The
+        # client reads OPENAI_BASE_URL/OPENAI_API_KEY/OPENAI_MODEL from the
+        # environment; when unset it is simply not configured (deterministic).
+        model_client = None
+        if self.use_model:
+            from src.explanation.local_model import OpenAILocalClient
+            model_client = OpenAILocalClient()
+        agent = Agent(self.scan_result, max_turns=25, severity_threshold=7.0,
+                      model_client=model_client)
         self.agent_report = agent.run()
         return self.agent_report
 
@@ -483,6 +496,7 @@ class Workshop:
         package: Optional[Union[str, list]],
         target_version: Optional[str] = None,
         approval: Optional[str] = None,
+        approve: bool = False,
     ) -> dict:
         """Apply one or more approved package bumps to the working copy.
 
@@ -493,18 +507,23 @@ class Workshop:
         lockfile unsatisfiable.  A batch apply updates all selected pins and
         regenerates the lockfile exactly once.
 
-        The approval must equal ``APPROVED <package>==<target_version>``
-        (package compared case-insensitively, version exact) — for a batch,
-        the approval text must contain one such line for every package in the
-        batch. On success the manifest pins are updated, the manifest +
-        lockfile are backed up (``.orig``), and the lockfile is regenerated
-        via ``uv lock``. Returns a summary dict.
+        Approval is explicit and checked by the server (the UI gate is not the
+        only one): either the approval text must equal
+        ``APPROVED <package>==<target_version>`` (package compared
+        case-insensitively, version exact) — for a batch, one such line for
+        every package in the batch — or the caller may pass ``approve=True``,
+        which is the explicit user confirmation sent by the dashboard's
+        "Approve and apply" button. When ``approve`` is False, a matching
+        approval text is required. On success the manifest pins are updated,
+        the manifest + lockfile are backed up (``.orig``), and the lockfile is
+        regenerated via ``uv lock``. Returns a summary dict.
 
         Raises :class:`WorkshopError` when there is no manifest, a package has
         no bounded remediation, the target version does not match, the
-        approval does not match, or ``uv lock`` fails.
+        approval does not match (when ``approve`` is not set), or ``uv lock``
+        fails.
         """
-        if not approval:
+        if not approval and not approve:
             raise WorkshopStateError("package, target_version and approval are required")
         if self.manifest is None:
             raise WorkshopStateError(
@@ -549,11 +568,15 @@ class Workshop:
         # The approval must match every proposal in the batch: an exact
         # ``APPROVED <pkg>==<version>`` line for each (package compared
         # case-insensitively, version exact). Fails closed on any mismatch.
-        for proposal in proposals:
-            if not approval_matches(proposal, approval):
-                raise WorkshopStateError(
-                    "approval does not match the proposal. Expected exactly: "
-                    f"{expected_approval(proposal)!r}")
+        # ``approve=True`` (the dashboard's explicit "Approve and apply"
+        # confirmation) replaces the text check; the target-version check
+        # above still runs against the server-side proposal.
+        if not approve:
+            for proposal in proposals:
+                if not approval_matches(proposal, approval):
+                    raise WorkshopStateError(
+                        "approval does not match the proposal. Expected exactly: "
+                        f"{expected_approval(proposal)!r}")
 
         manifest_text = self._read(self.manifest)
         # Back up the manifest (and lockfile if present) before any edit so

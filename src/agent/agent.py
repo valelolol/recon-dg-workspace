@@ -141,12 +141,13 @@ class Agent:
         self,
         scan: ScanResult,
         llm: Optional[Callable[[dict[str, Any]], Optional[dict[str, Any]]]] = None,
-        max_turns: int = 25,
+        max_turns: int = 40,
         severity_threshold: float = 7.0,
         package_info_source: Optional[str] = None,
         enrichment_enabled: bool = False,
         enrichment_fn: Optional[Callable[..., dict[str, Any]]] = None,
         max_enrichment_calls: int = 5,
+        model_client: Optional[Any] = None,
     ) -> None:
         """
         Args
@@ -160,7 +161,8 @@ class Agent:
             fallback (recorded as evidence). When omitted, the agent uses its
             own grounded deterministic policy.
         max_turns : int
-            Hard cap on the loop.
+            Hard cap on the loop (default 40 — enough for a per-package
+            investigation of a large scan plus risk + summary + stop).
         severity_threshold : float
             CVSS score that marks a finding as "high severity" (default 7.0).
         package_info_source : str
@@ -180,12 +182,26 @@ class Agent:
             Hard cap on enrichment lookups (a hard call limit).  Reaching it
             makes ``package_context`` return "budget exhausted" and the agent
             never exceeds it.
+        model_client : object, optional
+            An OpenAI-compatible explanation client (e.g.
+            ``src.explanation.OpenAILocalClient``) used to generate the agent's
+            plain-language **narrative** from grounded facts when the endpoint
+            is configured.  Must expose ``is_configured() -> bool`` and
+            ``summarize(facts: dict) -> str``.  When omitted or not configured,
+            the grounded deterministic narrative is used (no network, no LLM).
         """
         self.scan = scan
         self.llm = llm
         self.max_turns = max(max_turns, 1)
         self.severity_threshold = severity_threshold
         self.package_info_source = package_info_source or "OSV-Scanner"
+        self.model_client = model_client
+        # Whether the model endpoint is actually configured (endpoint + key).
+        # This is the source of the "model active" label shown to the user; it
+        # is independent of the investigation policy (which stays grounded).
+        self._model_active = (
+            self.model_client is not None and self.model_client.is_configured()
+        )
         self.enrichment_enabled = bool(enrichment_enabled)
         # Resolve the enrichment function (defaults to the deps.dev client).
         if enrichment_fn is None:
@@ -198,6 +214,7 @@ class Agent:
         self.trail = EvidenceTrail()
         self._state: Dict[str, Any] = {}
         self._done_findings: set[str] = set()
+        self._done_packages: set = set()
         self._risk: Optional[Dict[str, Any]] = None
         self._final_summary: Optional[str] = None
         self._final_report: Optional[dict[str, Any]] = None
@@ -223,9 +240,11 @@ class Agent:
         """Execute the investigation loop and return the structured report."""
         self.trail = EvidenceTrail()
         self._done_findings = set()
+        self._done_packages = set()
         self._risk = None
         self._final_summary = None
         self._final_report = None
+        self._narrative_source = "deterministic"
         # Fresh budget each run (a re-investigation must not consume the prior
         # run's enrichment allowance).
         self._enrichment_calls = 0
@@ -309,28 +328,28 @@ class Agent:
         if n == 0:
             return {"tool": "findings", "args": {},
                     "note": "Inventory all findings before deciding which to investigate."}
-        # 2) investigate the next finding in the queue.  Prefer high-severity
-        # findings (those with a known score >= threshold) when any exist;
-        # otherwise — e.g. the real OSV-Scanner 2.6.0 "severity: null" /
-        # vector-only shape, where NO numeric score is available — fall back to
-        # the full findings queue (severity-ordered, then name/version) so the
-        # investigation trail still inspects real findings rather than skipping
-        # straight to risk + summary with zero per-finding evidence.
-        queue = self._high_sev or self._findings_sorted
-        for f in queue:
-            if f.vulnerability_id not in self._done_findings:
-                sev = (f"CVSS {f.severity_score:g}"
-                       if f.severity_score is not None
+        # 2) investigate one representative finding per package, in
+        # severity order (high-severity packages first).  Investigating per
+        # package — not per finding — keeps a large scan (e.g. dozens of
+        # advisories across a handful of packages) well within the turn
+        # budget: the full inventory already came back from the `findings`
+        # tool, so the trail needs one grounded get_finding per package for
+        # audit, not one per advisory.
+        for key, rep in self._package_queue():
+            if key not in self._done_packages:
+                self._done_packages.add(key)
+                sev = (f"CVSS {rep.severity_score:g}"
+                       if rep.severity_score is not None
                        else "severity unavailable")
                 return {
                     "tool": "get_finding",
-                    "args": {"vulnerability_id": f.vulnerability_id},
-                    "note": (f"Investigate {f.package_name}@{f.version} "
-                             f"({f.vulnerability_id}, {sev}) before other "
-                             f"findings."),
+                    "args": {"vulnerability_id": rep.vulnerability_id},
+                    "note": (f"Inspect a representative finding for "
+                             f"{rep.package_name}@{rep.version} "
+                             f"({rep.vulnerability_id}, {sev}) — the package's "
+                             f"highest-severity finding; the rest of this "
+                             f"package's advisories are in the inventory."),
                 }
-        self._done_findings = set(self._done_findings) | {f.vulnerability_id
-                                                         for f in queue}
         # 3) risk score (PHEI)
         if self._risk is None:
             return {"tool": "risk_score", "args": {},
@@ -341,9 +360,29 @@ class Agent:
             return {"tool": "summary", "args": {},
                     "note": "Produce the plain-language narrative."}
         # 5) stop
-        return {"tool": "stop", "args": {"reason": "all high-severity findings "
-                                                  "investigated; risk + summary emitted"},
+        return {"tool": "stop", "args": {"reason": "all packages investigated; "
+                                                   "risk + summary emitted"},
                 "note": "Investigation complete."}
+
+    def _package_queue(self) -> list:
+        """One representative finding per package, highest-severity first.
+
+        ``self._findings_sorted`` is already severity-descending, so the first
+        finding seen for each ``(package_name, version)`` is that package's
+        representative.  The result is capped so the investigation stays within
+        the turn budget (the cap always leaves room for findings + risk +
+        summary + stop); the uncapped inventory is still fully available from
+        the ``findings`` tool.
+        """
+        groups: dict = {}
+        order: list = []
+        for f in self._findings_sorted:
+            key = (f.package_name, f.version)
+            if key not in groups:
+                groups[key] = f
+                order.append(key)
+        cap = max(1, min(len(order), max(3, self.max_turns - 7)))
+        return [(key, groups[key]) for key in order[:cap]]
 
     def _choose_action(self) -> dict[str, Any]:
         """Pick the next action: LLM-steered when provided, else deterministic."""
@@ -616,7 +655,70 @@ class Agent:
         )
 
     def _build_summary(self) -> str:
-        """Plain-language narrative of the whole investigation."""
+        """Plain-language narrative of the whole investigation.
+
+        When a model client is configured and reachable, the model writes the
+        summary from *grounded facts only* (never inventing a score, version,
+        or CVE).  On any failure — or when no client is configured — the
+        grounded deterministic summary is used.  The source of the narrative is
+        recorded in ``self._narrative_source`` ("model" or "deterministic") so
+        the dashboard can label which parts came from the model.  A broken or
+        unconfigured backend never blocks the agent.
+        """
+        if self.model_client is not None:
+            try:
+                model_text = self.model_client.summarize(self._summary_facts())
+            except Exception:
+                model_text = ""
+            if isinstance(model_text, str) and model_text.strip():
+                self._narrative_source = "model"
+                return model_text.strip()
+        self._narrative_source = "deterministic"
+        return self._deterministic_summary()
+
+    def _summary_facts(self) -> dict[str, Any]:
+        """Grounded facts block handed to the model for the narrative summary.
+
+        Contains only scanner/deterministic data: counts, severity breakdown,
+        the PHEI risk status/score, and the deterministic recommended actions.
+        No invented fields.
+        """
+        findings = self.scan.findings
+        pkgs = {(f.package_name, f.version) for f in findings}
+        breakdown = {"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0}
+        for f in findings:
+            s = f.severity_score
+            if s is None or not isinstance(s, (int, float)):
+                breakdown["unknown"] += 1
+            elif s >= 9.0:
+                breakdown["critical"] += 1
+            elif s >= 7.0:
+                breakdown["high"] += 1
+            elif s >= 4.0:
+                breakdown["medium"] += 1
+            else:
+                breakdown["low"] += 1
+        actions = []
+        for f in self._findings_sorted[:5]:
+            fixed = ", ".join(f.fixed_versions) if f.fixed_versions else "no clean fixed version reported"
+            actions.append(
+                f"upgrade {f.package_name}@{f.version} (affected range: "
+                f"{f.vulnerability_spec or 'unspecified'}) — fixed in: {fixed}"
+            )
+        return {
+            "source": self.scan.source_path or "unspecified",
+            "mode": "interactive",
+            "package_count": len(pkgs),
+            "finding_count": len(findings),
+            "severity_breakdown": breakdown,
+            "high_count": len(self._high_sev),
+            "risk": dict(self._risk) if self._risk else {},
+            "top_paths": [],
+            "recommended_actions": actions,
+        }
+
+    def _deterministic_summary(self) -> str:
+        """Plain-language narrative of the whole investigation (grounded)."""
         n = len(self.scan.findings)
         high = len(self._high_sev)
         parts = [f"# RECON-DG investigation summary",
@@ -652,6 +754,8 @@ class Agent:
             "severity_threshold": self.severity_threshold,
             "risk": dict(self._risk) if self._risk else None,
             "narrative": self._final_summary or "",
+            "narrative_source": self._narrative_source,
+            "model_active": self._model_active,
             "findings": [
                 {**f.to_dict(), "explanation": self._plain_explain(f)}
                 for f in self._findings_sorted

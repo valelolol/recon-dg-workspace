@@ -242,13 +242,15 @@ def expected_approval(proposal: dict) -> str:
     return f"APPROVED {proposal['package_name']}=={proposal['target_version']}"
 
 
-def approval_matches(proposal: dict, approval_text: str) -> bool:
+def approval_matches(proposal: dict, approval_text: Optional[str]) -> bool:
     """True when the approval file contains the exact expected approval line.
 
     The package name is compared case-insensitively (``PyYAML`` == ``pyyaml``);
     the version must match exactly.  An empty / missing / mismatched approval
     fails closed.
     """
+    if not approval_text:
+        return False
     expected = expected_approval(proposal).upper()
     for line in approval_text.splitlines():
         if line.strip().upper() == expected:

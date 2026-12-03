@@ -232,6 +232,61 @@ def _system_prompt() -> str:
     )
 
 
+def _summary_system_prompt() -> str:
+    return (
+        "You write RECON-DG's short analyst summary of a dependency scan. "
+        "Restate ONLY the facts given; do not invent a numeric CVSS score, a "
+        "version number, a CVE identifier, a package name, or any fact that is "
+        "not in the facts block. Never claim a fix was applied or verified. "
+        "Write 3-5 concise sentences in plain language for a developer: what "
+        "was scanned, how many findings and packages, the severity breakdown, "
+        "the most important systemic (path-based) risk if present, and the "
+        "recommended next action. Output plain text only (no markdown fences, "
+        "no extra commentary, no headings)."
+    )
+
+
+def _summary_user_prompt(facts: Dict[str, Any]) -> str:
+    """Grounded facts block for the analyst summary (only what we give it)."""
+    lines = ["Facts (grounded, from the OSV-Scanner scan + deterministic analysis):"]
+    lines.append(f"- project / source: {facts.get('source') or 'unspecified'}")
+    lines.append(f"- mode: {facts.get('mode') or 'unknown'}")
+    lines.append(f"- packages scanned: {facts.get('package_count', 'unknown')}")
+    lines.append(f"- total findings: {facts.get('finding_count', 'unknown')}")
+    lines.append(f"- findings by severity: {facts.get('severity_breakdown', 'unspecified')}")
+    lines.append(f"- high severity (>=7.0): {facts.get('high_count', 'unknown')}")
+    risk = facts.get("risk") or {}
+    if risk.get("score") is not None:
+        lines.append(
+            f"- PHEI topology risk score: {risk['score']} "
+            f"(status: {risk.get('status', 'unknown')})"
+        )
+    else:
+        lines.append(
+            f"- PHEI topology risk: {risk.get('status', 'unavailable')} "
+            f"(a score is reported only for a known topology)"
+        )
+    paths = facts.get("top_paths") or []
+    if paths:
+        lines.append("- highest path-based risks:")
+        for p in paths:
+            path_str = " -> ".join(p.get("path", [])) or "single package"
+            lines.append(
+                f"  - {p.get('package_name', 'unknown')} "
+                f"(score {p.get('score', 'unspecified')}, {path_str})"
+            )
+    actions = facts.get("recommended_actions") or []
+    if actions:
+        lines.append("- recommended actions (deterministic, authoritative):")
+        for a in actions[:6]:
+            lines.append(f"  - {a}")
+    lines.append("")
+    lines.append(
+        "Write the 3-5 sentence analyst summary from these facts only."
+    )
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -301,6 +356,40 @@ class OpenAILocalClient:
                 out.append({"text": det_for(i), "source": "deterministic"})
         return out
 
+    def is_configured(self) -> bool:
+        """True when an endpoint AND an API key are set (a request is possible)."""
+        return bool(self.config.base_url and self.config.api_key)
+
+    def summarize(self, facts: Dict[str, Any]) -> str:
+        """Generate a grounded analyst summary from ``facts``.
+
+        Returns the model's plain-text summary, or ``""`` on *any* failure
+        (no configured endpoint/key, network error, timeout, non-2xx, bad
+        body, empty completion). Callers treat ``""`` as "use the
+        deterministic summary" — a broken backend never blocks the agent.
+        """
+        if not self.is_configured():
+            return ""
+        messages = [
+            {"role": "system", "content": _summary_system_prompt()},
+            {"role": "user", "content": _summary_user_prompt(facts)},
+        ]
+        # A summary needs more room than a 2-sentence finding explanation;
+        # raise the token budget for this single call (never lower it).
+        max_tokens = max(int(cast(int, self.config.max_tokens)), 800)
+        try:
+            payload = _chat_completions_request(
+                base_url=self.config.base_url, api_key=self.config.api_key,
+                model=cast(str, self.config.model),
+                messages=messages,
+                temperature=self.config.temperature, top_p=self.config.top_p,
+                max_tokens=max_tokens, timeout_s=self.config.timeout_s,
+                transport=self._transport,
+            )
+            return _extract_completion(payload)
+        except Exception:
+            return ""
+
     def _one_call(
         self, cfg: LocalModelConfig, f: Dict[str, Any],
         item: Optional[Dict[str, Any]],
@@ -331,3 +420,15 @@ def explain(findings: List[Dict[str, Any]],
     """
     return OpenAILocalClient(config=config, transport=transport).explain(
         findings, remediation_plan)
+
+
+def summarize(facts: Dict[str, Any],
+              config: Optional[LocalModelConfig] = None,
+              transport: Optional[Callable[..., Any]] = None) -> str:
+    """Grounded analyst summary via the local endpoint (``""`` on any failure).
+
+    See :meth:`OpenAILocalClient.summarize`. Returns an empty string when the
+    endpoint/key is not configured or the request fails, so callers fall back
+    to the deterministic summary.
+    """
+    return OpenAILocalClient(config=config, transport=transport).summarize(facts)
