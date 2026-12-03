@@ -825,7 +825,7 @@ function renderSettings(){
   const baseInput=textEl('input',null,'');
   baseInput.setAttribute('type','text');
   baseInput.setAttribute('class','settings-input');
-  baseInput.setAttribute('placeholder','e.g. http://127.0.0.1:8080');
+  baseInput.setAttribute('placeholder','e.g. http://127.0.0.1:8080 or http://127.0.0.1:8080/v1');
   baseInput.value=cfg.base_url||'';
   row('Endpoint URL (base URL)', baseInput);
   const modelInput=textEl('input',null,'');

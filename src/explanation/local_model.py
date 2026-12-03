@@ -96,6 +96,25 @@ class LocalModelError(Exception):
     """Any failure to reach or use the model endpoint (network, status, decode)."""
 
 
+def chat_completions_url(base_url: str) -> str:
+    """Return the ``/v1/chat/completions`` URL for an OpenAI-compatible base URL.
+
+    Accepts both conventions users enter as a base URL — the host root
+    (``http://host:port``) and the API root (``http://host:port/v1``) — and
+    normalizes each to the same request URL so the ``/v1`` segment is never
+    doubled:
+
+    * ``http://host:port``       -> ``http://host:port/v1/chat/completions``
+    * ``http://host:port/v1``    -> ``http://host:port/v1/chat/completions``
+
+    Trailing slashes are stripped before the request path is appended.
+    """
+    url = base_url.strip().rstrip("/")
+    if url.endswith("/v1"):
+        return url + "/chat/completions"
+    return url + "/v1/chat/completions"
+
+
 def _chat_completions_request(
     base_url: str,
     api_key: Optional[str],
@@ -116,7 +135,7 @@ def _chat_completions_request(
     Passing ``None`` uses the real ``urllib.request.urlopen`` with a one-shot
     timeout.
     """
-    endpoint = base_url.rstrip("/") + "/v1/chat/completions"
+    endpoint = chat_completions_url(base_url)
     body = {
         "model": model,
         "messages": messages,

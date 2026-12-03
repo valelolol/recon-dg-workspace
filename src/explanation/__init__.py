@@ -39,6 +39,7 @@ from .local_model import (
     LocalModelError,
     LocalModelConfig,
     OpenAILocalClient,
+    chat_completions_url,
     explain as explain_local,
     summarize as summarize_local,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "OpenAILocalClient",
     "LocalModelConfig",
     "LocalModelError",
+    "chat_completions_url",
     "explain_local",
     "summarize_local",
 ]

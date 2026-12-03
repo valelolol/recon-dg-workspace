@@ -247,3 +247,65 @@ def test_real_request_timeout_or_connrefused_falls_back() -> None:
     # Connection refused (or closed) -> the client must not raise; it falls back.
     assert entries[0]["source"] == "deterministic"
     assert len(srv.requests) == 0
+
+
+def test_real_request_base_url_with_v1_suffix_uses_single_v1_path() -> None:
+    """A base_url ending in /v1 must not double the /v1 segment.
+
+    Regression: an endpoint entered as ``http://host:port/v1`` (the llama-swap
+    convention) used to be requested at ``/v1/v1/chat/completions`` and
+    returned 404.  It must now hit ``/chat/completions`` once, and the
+    configured model must be sent in the body.
+    """
+    body = json.dumps({
+        "choices": [{"message": {"content": "pkg1 is affected; upgrade to 2.0."}}]
+    }).encode("utf-8")
+    srv = _CompletionsServer(response_status=200, response_body=body)
+    srv.start()
+    try:
+        cfg = _cfg(base_url=f"http://127.0.0.1:{srv.port}/v1")
+        entries = _client(cfg).explain([_make_finding(0)])
+    finally:
+        srv.stop()
+    assert entries[0]["source"] == "model"
+    assert len(srv.requests) == 1
+    assert srv.requests[0]["path"] == "/v1/chat/completions"
+    # The regression: the /v1 segment must not be doubled (old code -> /v1/v1/...).
+    assert "/v1/v1" not in srv.requests[0]["path"]
+    assert srv.requests[0]["json"]["model"] == "gpt-3.5-turbo"
+
+
+def test_real_request_base_url_without_v1_suffix_uses_v1_path() -> None:
+    """A base_url without the /v1 suffix gets exactly one /v1 segment appended."""
+    body = json.dumps({
+        "choices": [{"message": {"content": "pkg1 is affected; upgrade to 2.0."}}]
+    }).encode("utf-8")
+    srv = _CompletionsServer(response_status=200, response_body=body)
+    srv.start()
+    try:
+        cfg = _cfg(base_url=f"http://127.0.0.1:{srv.port}")
+        entries = _client(cfg).explain([_make_finding(0)])
+    finally:
+        srv.stop()
+    assert entries[0]["source"] == "model"
+    assert len(srv.requests) == 1
+    assert srv.requests[0]["path"] == "/v1/chat/completions"
+    assert "/v1/v1" not in srv.requests[0]["path"]
+    assert srv.requests[0]["json"]["model"] == "gpt-3.5-turbo"
+
+
+def test_chat_completions_url_normalizes_both_base_url_conventions() -> None:
+    """Both base-URL conventions normalize to the same completions URL."""
+    from src.explanation import chat_completions_url
+    assert chat_completions_url("http://127.0.0.1:8080") == \
+        "http://127.0.0.1:8080/v1/chat/completions"
+    assert chat_completions_url("http://127.0.0.1:8080/v1") == \
+        "http://127.0.0.1:8080/v1/chat/completions"
+    # Trailing slashes are ignored.
+    assert chat_completions_url("http://127.0.0.1:8080/") == \
+        "http://127.0.0.1:8080/v1/chat/completions"
+    assert chat_completions_url("http://127.0.0.1:8080/v1/") == \
+        "http://127.0.0.1:8080/v1/chat/completions"
+    # The exact llama-swap endpoint that returned 404 before the fix.
+    assert chat_completions_url("http://100.86.193.106:8090/v1") == \
+        "http://100.86.193.106:8090/v1/chat/completions"

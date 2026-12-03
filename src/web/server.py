@@ -64,7 +64,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 
-from src.explanation import add_explanations
+from src.explanation import add_explanations, chat_completions_url
 from src.web.workshop import Workshop, WorkshopError, WorkshopStateError
 
 logger = logging.getLogger(__name__)
@@ -175,7 +175,7 @@ def _test_model_endpoint(base_url: str, model: str, api_key: str) -> Dict[str, A
     """
     if not base_url:
         return {"connected": False, "message": "no endpoint URL provided"}
-    endpoint = base_url.rstrip("/") + "/v1/chat/completions"
+    endpoint = chat_completions_url(base_url)
     body = {
         "model": model or "gpt-3.5-turbo",
         "messages": [{"role": "user", "content": "ping"}],
