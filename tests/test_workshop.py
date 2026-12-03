@@ -1311,7 +1311,7 @@ class DashboardHtmlTests(unittest.TestCase):
         # what is configured; the API key is never displayed. Old env-var /
         # "--model ON" instructions are gone — settings persist locally and take
         # effect without a relaunch.
-        self.assertIn("fetch('/model')", self.html)
+        self.assertIn("fetchWithTimeout('/model'", self.html)
         self.assertIn("function modelNoteText()", self.html)
         self.assertIn("Endpoint URL (base URL)", self.html)
         self.assertIn("API key", self.html)

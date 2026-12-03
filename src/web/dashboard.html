@@ -875,7 +875,7 @@ function renderSettings(){
     post('/model/test',{
       base_url:baseInput.value.trim(),
       model:modelSelect.value,
-      api_key:***
+      api_key:keyInput.value
     })
       .then(r=>{
         testBtn.disabled=false;
@@ -1168,24 +1168,35 @@ document.getElementById('reset') && document.getElementById('reset').addEventLis
   }
 });
 
-fetch('/report.json',{headers:{'Accept':'application/json'}})
+// Give the startup fetches a timeout so a slow or not-yet-ready server shows a
+// visible error (and renders the UI) instead of leaving the page stuck on
+// "Loading report…" indefinitely.
+function fetchWithTimeout(url, opts, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, Object.assign({ signal: controller.signal }, opts))
+    .finally(() => clearTimeout(timer));
+}
+
+fetchWithTimeout('/report.json',{headers:{'Accept':'application/json'}}, 10000)
   .then(r=>{if(!r.ok)throw new Error('status '+r.status);return r.json();})
   .then(j=>{report=j; render();})
   .catch(e=>{
+    const msg = (e && e.name === 'AbortError') ? 'request timed out' : (e ? e.message : 'unknown error');
     document.getElementById('subtitle').innerHTML=
-      '<span class="error">Failed to load report: '+esc(e.message)+'</span>';
+      '<span class="error">Failed to load report: '+esc(msg)+'</span>';
     document.getElementById('ai-note').innerHTML='';
   });
 
 // Load session snapshot to enable/disable controls.
-fetch('/snapshot',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+fetchWithTimeout('/snapshot',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}, 10000)
   .then(r=>r.json()).then(j=>{session=j; render();})
   .catch(()=>{ /* read-only server: no session */ });
 
 // Load model endpoint status so the Agent section can make the configuration
 // state (including a missing endpoint/key) visible instead of silently falling
 // back to deterministic text.
-fetch('/model')
+fetchWithTimeout('/model', null, 10000)
   .then(r=>{if(!r.ok)throw new Error('status '+r.status);return r.json();})
   .then(j=>{modelConfig=j; renderAgent(); renderSettings();})
   .catch(()=>{ modelConfig=null; renderAgent(); renderSettings(); });

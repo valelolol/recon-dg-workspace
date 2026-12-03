@@ -448,6 +448,70 @@ def _dashboard_script() -> str:
     return html.split("<script>", 1)[1].split("</script>", 1)[0]
 
 
+def test_dashboard_script_is_valid_javascript() -> None:
+    """The dashboard's inline script must parse as valid JavaScript.
+
+    Regression: a corrupted line (``api_key:***``) in the test-connection
+    handler was a JavaScript *syntax* error, which aborts the *entire* inline
+    script — so no initial-load fetch ran and no event handler was bound,
+    leaving the dashboard stuck on "Loading report…" with an unusable Settings
+    tab. A parse error is a class of bug that no server-endpoint test can
+    catch (the server happily serves the HTML), so the whole script is
+    validated with ``node --check`` when a Node runtime is available. The
+    string assertions below pin the regression even where Node is absent.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+        pytest.skip("node not available; syntax pinned by string assertions")
+    script = _dashboard_script()
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".js", delete=False, encoding="utf-8"
+    ) as f:
+        f.write(script)
+        path = f.name
+    try:
+        result = subprocess.run(
+            [node, "--check", path],
+            capture_output=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, (
+            "dashboard inline script has a JavaScript syntax error:\n"
+            + result.stderr.decode("utf-8", "replace")
+        )
+    finally:
+        os.unlink(path)
+
+
+def test_dashboard_test_connection_submits_api_key_from_input() -> None:
+    """The Test-connection request sends the API key from the input field.
+
+    Regression: the body was corrupted to ``api_key:***`` (a syntax error that
+    killed the whole script). The correct value is ``keyInput.value``, matching
+    the other POST bodies and the parent commit.
+    """
+    script = _dashboard_script()
+    assert "api_key:keyInput.value" in script
+    assert "api_key:***" not in script
+
+
+def test_dashboard_initial_load_has_timeout() -> None:
+    """Startup fetches have a timeout so a slow/unready server shows a visible
+    error instead of leaving the page stuck on "Loading report…" forever."""
+    script = _dashboard_script()
+    assert "function fetchWithTimeout" in script
+    assert "fetchWithTimeout('/report.json'" in script
+    assert "fetchWithTimeout('/snapshot'" in script
+    assert "fetchWithTimeout('/model'" in script
+    # The timeout path renders a visible, human-readable error.
+    assert "request timed out" in script
+
+
 def test_empty_report_serves_no_data_without_crash() -> None:
     """An empty ``{}`` report is served (200) with no findings and a "no data" path.
 
