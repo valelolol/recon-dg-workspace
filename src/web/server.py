@@ -13,6 +13,10 @@ POST API that runs the interactive demo flow on the server side:
     POST /propose  — list the bounded per-package remediation proposals
     POST /apply    — apply one approved package bump to the working copy
     POST /verify   — re-scan the working lockfile and build the verified report
+    POST /export   — export the updated working copy as a separate ZIP
+                     (native Save-As when the desktop app provides a dialog;
+                     otherwise a downloadable ZIP so the user chooses the
+                     location). The original upload is never modified.
     POST /snapshot — current workshop session state (for button enabling)
     POST /reset    — clear the session
 
@@ -55,6 +59,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 import os
@@ -418,6 +423,26 @@ class _ReportHandler(BaseHTTPRequestHandler):
                 ))
             elif path == "/verify":
                 self._send_json(200, self.workshop.verify())
+            elif path == "/export":
+                # Export the remediated working copy as a separate archive.
+                # The original upload is never touched. Two modes:
+                #  - no ``dest_path``: return the archive base64-encoded so
+                #    the browser can save it wherever the user chooses;
+                #  - ``dest_path``: write straight to that path (used by the
+                #    desktop shell's native Save As dialog).
+                # RECON-DG's own artifacts (temp dirs, scan reports, caches,
+                # virtual environments) are excluded.
+                dest = body.get("dest_path")
+                if isinstance(dest, str) and dest.strip():
+                    self._send_json(200, self.workshop.export_to_path(dest))
+                else:
+                    data, file_count = self.workshop.export_zip_bytes()
+                    self._send_json(200, {
+                        "filename": self.workshop.export_default_name(),
+                        "zip_b64": base64.b64encode(data).decode("ascii"),
+                        "size_bytes": len(data),
+                        "files": file_count,
+                    })
             elif path == "/snapshot":
                 self._send_json(200, self.workshop.snapshot())
             elif path == "/reset":

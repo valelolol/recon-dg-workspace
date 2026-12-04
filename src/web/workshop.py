@@ -104,6 +104,52 @@ def _decode_b64(text: Optional[str]) -> str:
         raise WorkshopStateError("file content is not valid UTF-8 text") from exc
 
 
+def _utc_now() -> str:
+    """Timestamp for session-history records (retained remediation state)."""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _project_export_name(zip_name: Optional[str], tops) -> str:
+    """Top-level folder name used when exporting the updated project.
+
+    Preference order: the uploaded ZIP's name (minus extension), then the
+    archive's single top-level directory (the GitHub-ZIP layout), then
+    ``"project"``. The name is sanitised to a single path component.
+    """
+    name = ""
+    if zip_name:
+        stem = os.path.splitext(os.path.basename(str(zip_name)))[0].strip()
+        if stem:
+            name = stem
+    if not name:
+        single = {t for t in tops if t}
+        if len(single) == 1:
+            name = os.path.basename(next(iter(single)))
+    # Never allow path components or traversal in the export folder name.
+    name = os.path.basename(name).replace("\\", "_").strip() or "project"
+    return name
+
+
+# Export exclusions (Feature 2): RECON-DG temp files (``*.orig`` backups),
+# the scan-report artifacts RECON-DG produces, caches, and virtual
+# environments. The user's own project files are always included; the
+# original upload is never modified (the export is a separate copy).
+_EXPORT_EXCLUDED_DIRS = frozenset({
+    "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".tox", ".eggs",
+})
+_EXPORT_EXCLUDED_FILES = frozenset({
+    "report.json", "osvscan.json",
+})
+
+
+def _export_excluded_file(name: str) -> bool:
+    """True when a file name must not appear in the export ZIP."""
+    return (name in _EXPORT_EXCLUDED_FILES
+            or name.endswith(".orig") or name.endswith(".pyc"))
+
+
 class Workshop:
     """Holds the working copy and runs the scan -> agent -> remediation flow.
 
@@ -153,6 +199,16 @@ class Workshop:
         # produced from (None until the first scan). A re-upload keeps the
         # scan only when the lockfile is byte-identical to the one scanned.
         self._scan_lockfile_hash: Optional[str] = None
+        # Remediation history retained for the session (Feature 1): the
+        # original scan's plan, every applied package bump, and the latest
+        # verification result. A re-scan never rebuilds the plan from the
+        # after-scan report and never erases this record; a reset or a
+        # different-project upload starts a fresh session (history -> None).
+        self.remediation_history: Optional[dict] = None
+        # Top-level folder name for the project export (Feature 2): set at
+        # ZIP upload (the ZIP name or the archive's single top-level
+        # directory); "" until a project is uploaded.
+        self.project_name: str = ""
         # Human-readable step label for the dashboard (pollable via /progress).
         self.progress: str = ""
 
@@ -202,11 +258,18 @@ class Workshop:
         # a previous upload must not be shown (no stale data). The scan
         # stays valid only for the lockfile it scanned — re-uploading the
         # same lockfile keeps the baseline; a different lockfile invalidates
-        # it.
+        # it. A genuinely new session (different lockfile or first upload)
+        # also starts a fresh remediation history and export name.
+        retained_scan = False
         if self.scan_result is not None:
             new_hash = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
             if new_hash != self._scan_lockfile_hash:
                 self._clear_scan_state()
+            else:
+                retained_scan = True
+        if not retained_scan:
+            self.remediation_history = None
+            self.project_name = "project"
 
         return {
             "lockfile": self.lockfile,
@@ -385,6 +448,10 @@ class Workshop:
         else:
             self.scan_kind = None
         self.pyproject_lock_generated = False
+        # Export folder name for this project (Feature 2): the uploaded
+        # ZIP's name when given, else the archive's single top-level
+        # directory (the GitHub-ZIP layout), else "project".
+        self.project_name = _project_export_name(zip_name, tops)
 
         # A new project is a new session: clear anything derived from the
         # previous upload so no stale report data is shown.
@@ -533,7 +600,8 @@ class Workshop:
 
         A new upload must never show stale report data: the session is a
         working copy for a single project, so any earlier scan, report, and
-        agent analysis are discarded.
+        agent analysis are discarded — including the retained remediation
+        history (a different project starts a fresh session).
         """
         self.baseline_osv = None
         self.scan_result = None
@@ -541,6 +609,7 @@ class Workshop:
         self.agent_report = None
         self.progress = ""
         self._scan_lockfile_hash = None
+        self.remediation_history = None
 
     # ------------------------------------------------------------------
     # Scan
@@ -620,6 +689,21 @@ class Workshop:
         self.scan_result = normalize_scan(osv_json)
         self._scan_lockfile_hash = hashlib.sha256(
             self._read(scan_input).encode("utf-8")).hexdigest()
+        # Feature 1: retain the remediation history for the session. The
+        # FIRST scan of a session seeds it with the original plan; a later
+        # re-scan keeps the existing history — the plan is never rebuilt
+        # from an after-scan report, and applied bumps / the verification
+        # result survive a re-scan.
+        if self.remediation_history is None:
+            self.remediation_history = {
+                "plan": (self.report.get("remediation") or {}).get("plan"),
+                "baseline_findings_count": self.report.get("findings_count"),
+                "created_at": _utc_now(),
+                "applied": [],
+                "verification": None,
+            }
+        self.report.setdefault("remediation", {})["history"] = \
+            self.remediation_history
         self.progress = "scan complete"
         return self.report
 
@@ -881,6 +965,10 @@ class Workshop:
             lockregenerated = False
 
         self.progress = "apply complete"
+        # Feature 1: record the applied bumps in the retained session
+        # history (the original plan and any verification result stay
+        # intact; a later re-scan must not erase this record).
+        self._record_applied(proposals)
         if len(packages) == 1:
             proposal = proposals[0]
             return {
@@ -940,9 +1028,137 @@ class Workshop:
         # Re-add the additive explanation layer to the verified report (model
         # or deterministic), matching the baseline scan report.
         add_explanations(self.report, use_model=self.use_model)
+        # Feature 1: retain the verification result in the session history
+        # (the original plan and the applied record are never erased, and a
+        # later re-scan keeps showing this verification).
+        self._record_verification()
+        self.report.setdefault("remediation", {})["history"] = \
+            self.remediation_history
         self.scan_result = normalize_scan(osv_after)
         self.progress = "verification complete"
         return self.report
+
+    # ------------------------------------------------------------------
+    # Retained session history (Feature 1)
+    # ------------------------------------------------------------------
+    def _ensure_history(self) -> dict:
+        """Return the session history, seeding an empty one if needed.
+
+        The history is normally seeded by the first :meth:`scan`; these
+        defensive seeds keep apply/verify recording correct even if they
+        are ever reached without a prior scan in the same session.
+        """
+        if self.remediation_history is None:
+            self.remediation_history = {
+                "plan": None,
+                "baseline_findings_count": None,
+                "created_at": _utc_now(),
+                "applied": [],
+                "verification": None,
+            }
+        return self.remediation_history
+
+    def _record_applied(self, proposals: list) -> None:
+        """Append the just-applied package bumps to the session history."""
+        history = self._ensure_history()
+        now = _utc_now()
+        for proposal in proposals:
+            history["applied"].append({
+                "package_name": proposal["package_name"],
+                "installed_version": proposal["installed_version"],
+                "target_version": proposal["target_version"],
+                "approval": expected_approval(proposal),
+                "applied_at": now,
+            })
+        if self.report is not None:
+            self.report.setdefault("remediation", {})["history"] = history
+
+    def _record_verification(self) -> None:
+        """Record the latest verification result in the session history."""
+        history = self._ensure_history()
+        verification = ((self.report or {}).get("remediation") or {}).get(
+            "verification") or {}
+        baseline_count = history.get("baseline_findings_count")
+        if baseline_count is None and self.baseline_osv is not None:
+            try:
+                baseline_count = len(
+                    normalize_scan(self.baseline_osv).findings)
+            except Exception:
+                baseline_count = None
+        history["verification"] = {
+            "verified_at": _utc_now(),
+            "status": verification.get("status"),
+            "summary": verification.get("summary"),
+            "findings_before": baseline_count,
+            "findings_after": (self.report or {}).get("findings_count"),
+        }
+        if self.report is not None:
+            self.report.setdefault("remediation", {})["history"] = history
+
+    # ------------------------------------------------------------------
+    # Export (Feature 2): the updated working copy as a separate copy
+    # ------------------------------------------------------------------
+    def export_zip_bytes(self) -> tuple:
+        """Build a ZIP of the updated working copy; return ``(bytes, count)``.
+
+        The export is always a SEPARATE copy: the original upload and the
+        working copy are never modified. Every entry is placed under one
+        top-level folder (``project_name``), so nested GitHub-ZIP layouts
+        export with the project root at the top level. RECON-DG temp files
+        (``*.orig`` backups), scan reports, caches (``__pycache__`` and
+        friends), and virtual environments are excluded; the user's project
+        source files are always included.
+        """
+        if self.lockfile is None and self.manifest is None \
+                and self.requirements is None:
+            raise WorkshopStateError(
+                "no project to export; upload a project first")
+        if not os.path.isdir(self.workdir):
+            raise WorkshopStateError(
+                "no working copy to export; upload a project first")
+        root_name = self.project_name or "project"
+        buf = io.BytesIO()
+        count = 0
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for dirpath, dirnames, filenames in os.walk(self.workdir):
+                # Prune cache / virtual-environment directories in place so
+                # os.walk never descends into them.
+                dirnames[:] = sorted(
+                    d for d in dirnames if d not in _EXPORT_EXCLUDED_DIRS)
+                for fn in sorted(filenames):
+                    if _export_excluded_file(fn):
+                        continue
+                    full = os.path.join(dirpath, fn)
+                    rel = os.path.relpath(full, self.workdir)
+                    zf.write(full, os.path.join(root_name, rel))
+                    count += 1
+        return buf.getvalue(), count
+
+    def export_default_name(self) -> str:
+        """Suggested download / Save-As filename for the export ZIP."""
+        return (self.project_name or "project") + ".zip"
+
+    def export_to_path(self, file_path: str) -> dict:
+        """Write the export ZIP to ``file_path`` (native Save-As destination).
+
+        Returns a summary dict. The original upload and the working copy
+        are never modified — the export is a separate copy.
+        """
+        if not file_path or not str(file_path).strip():
+            raise WorkshopStateError("export destination path is required")
+        data, count = self.export_zip_bytes()
+        parent = os.path.dirname(os.path.abspath(file_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(file_path, "wb") as f:
+            f.write(data)
+        return {
+            "status": "exported",
+            "path": os.path.abspath(file_path),
+            "files": count,
+            "bytes": len(data),
+            "project_name": self.project_name or "project",
+        }
 
     # ------------------------------------------------------------------
     # Helpers
@@ -971,6 +1187,10 @@ class Workshop:
         self.agent_report = None
         self.progress = ""
         self._scan_lockfile_hash = None
+        # A reset is a fresh session: the retained remediation history and
+        # the export name belong to the previous project and are cleared.
+        self.remediation_history = None
+        self.project_name = ""
         # Remove the working copy (and, for a ZIP upload, the full extraction
         # root that contains it) and start a fresh one: the session is truly
         # blank (no leftover files in the isolated working copy).

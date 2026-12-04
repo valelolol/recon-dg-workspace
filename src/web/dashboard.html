@@ -166,6 +166,7 @@
         <label>Project ZIP <input type="file" id="zip-file" accept=".zip"></label>
         <button class="act" id="upload-btn">Upload project</button>
         <button class="act" id="scan-btn" disabled>Run scan</button>
+        <button class="act" id="export-btn" disabled>Export updated project</button>
         <button class="act" id="reset">Reset session</button>
       </div>
       <p class="note" id="upload-status"></p>
@@ -573,7 +574,13 @@ function renderFindingCard(f, idx){
 function renderRemediation(){
   const rsec=document.getElementById('remediation'); rsec.innerHTML='';
   const remediation=report.remediation||null;
-  const plan=remediation&&remediation.plan?remediation.plan:null;
+  let plan=remediation&&remediation.plan?remediation.plan:null;
+  // Feature 1: the retained session history. After apply+verify the report
+  // is the AFTER-scan report; the ORIGINAL plan, the applied package/version
+  // bumps and the verification result survive in ``remediation.history``.
+  // The plan is never rebuilt from the after-scan report.
+  const history=remediation&&remediation.history?remediation.history:null;
+  if(history&&history.plan) plan=history.plan;
   const packages=plan&&Array.isArray(plan.packages)?plan.packages:[];
   if(!packages.length){
     rsec.appendChild(textEl('p',['class','note'],
@@ -629,6 +636,31 @@ function renderRemediation(){
   if(session && session.has_scan){
     renderBatchApply(packages, rsec);
   }
+  // Feature 1: the retained session history — applied package/version bumps
+  // and the latest verification result, kept for the whole session (never
+  // erased by a re-scan; cleared only by Reset or a different upload).
+  if(history && (Array.isArray(history.applied) && history.applied.length || history.verification)){
+    const hsec=el('div',['class','session-history']);
+    hsec.appendChild(textEl('h2',null,'Session history'));
+    if(Array.isArray(history.applied) && history.applied.length){
+      hsec.appendChild(textEl('div',['class','note'],'Applied changes (this session):'));
+      history.applied.forEach(a=>{
+        hsec.appendChild(textEl('div',['class','note'],
+          '· '+a.package_name+': '+(a.installed_version||'?')+' → '+(a.target_version||'?')+
+          ' (applied '+(a.applied_at||'')+')'));
+      });
+    }
+    const v=history.verification;
+    if(v){
+      const vrow=el('div',['class','note']);
+      vrow.textContent='Latest verification: '+esc(v.status||'unknown')+
+        ' · findings '+(v.findings_before==null?'?':v.findings_before)+
+        ' → '+(v.findings_after==null?'?':v.findings_after)+
+        ' ('+(v.verified_at||'')+')';
+      hsec.appendChild(vrow);
+    }
+    rsec.appendChild(hsec);
+  }
 }
 
 function renderRemediationActions(actions, package, items){
@@ -675,7 +707,7 @@ function renderRemediationActions(actions, package, items){
                 report=vres;
                 const vstatus=(vres.remediation&&vres.remediation.verification)?vres.remediation.verification.status:'';
                 showNextAction(vstatus==='verified'
-                  ? 'Reset for a new project.'
+                  ? 'Export the updated project, or reset for a new project.'
                   : 'Review the remaining findings, apply more fixes, or reset.');
                 render();
               })
@@ -1001,9 +1033,11 @@ function renderAgent(){
 
 function renderSession(){
   const statusEl=document.getElementById('session-status');
+  const exportBtn=document.getElementById('export-btn');
   if(!session){
     statusEl.textContent='No project uploaded yet.';
     document.getElementById('scan-btn').disabled=true;
+    if(exportBtn) exportBtn.disabled=true;
     return;
   }
   const s=session;
@@ -1018,6 +1052,9 @@ function renderSession(){
   // pyproject uploads; fall back to has_lockfile for old snapshots.
   const canScan=(s.scan_available==null)?s.has_lockfile:s.scan_available;
   document.getElementById('scan-btn').disabled=!canScan;
+  // Feature 2: the export action needs a working copy with a scan (the
+  // remediated project is only meaningful once the session has scanned).
+  if(exportBtn) exportBtn.disabled=!s.has_scan;
 }
 
 // Show a "next action" banner (hidden when empty) so the user always knows
@@ -1117,6 +1154,9 @@ async function uploadZip(){
       noteAnchor=p;
     });
     await refreshSession();
+    // A different upload is a fresh session: the server clears the scan
+    // state, so never keep showing the previous project's report/analysis.
+    if(session && !session.has_scan){ report=null; agentReport=null; }
     render();
     document.getElementById('scan-btn').disabled=!res.scan_available;
     if(res.scan_available){
@@ -1148,6 +1188,9 @@ async function uploadAndSave(){
     });
     statusEl.textContent='uploaded '+ (res.lockfile_name||'lockfile') + (res.manifest_name?' + '+res.manifest_name:'');
     await refreshSession();
+    // A different upload is a fresh session: never keep showing the previous
+    // project's report/analysis once the server cleared the scan state.
+    if(session && !session.has_scan){ report=null; agentReport=null; }
     render();
     document.getElementById('scan-btn').disabled=false;
     if(res.manifest_name){
@@ -1162,6 +1205,60 @@ async function uploadAndSave(){
 
 document.getElementById('upload-btn').addEventListener('click', uploadZip);
 document.getElementById('upload-advanced-btn').addEventListener('click', uploadAndSave);
+
+// Feature 2: export the UPDATED working copy as a separate project archive.
+// The original upload is never modified. In the desktop app the native Save
+// As dialog chooses the destination (window.pywebview.api.save_project); in a
+// plain browser the archive is handed to the browser's download, so the user
+// still chooses where it lands. RECON-DG temp files, scan reports, caches and
+// virtual environments are excluded server-side.
+async function exportProject(){
+  const btn=document.getElementById('export-btn');
+  const statusEl=document.getElementById('upload-status');
+  btn.disabled=true;
+  statusEl.classList.remove('error');
+  statusEl.textContent='exporting the updated working copy…';
+  try{
+    const res=await post('/export',{});
+    const api=(window.pywebview && window.pywebview.api &&
+               typeof window.pywebview.api.save_project==='function')
+      ? window.pywebview.api : null;
+    if(api){
+      // Desktop shell: native Save As dialog (the user picks the location).
+      const r=await api.save_project(res.zip_b64, res.filename);
+      if(r && r.saved){
+        statusEl.textContent='exported '+res.files+' file(s) to '+r.saved+
+          '. The original upload is unchanged.';
+        showNextAction('Export the updated project, or reset for a new project.');
+      }else if(r && r.cancelled){
+        statusEl.textContent='export cancelled — nothing was saved.';
+      }else{
+        statusEl.textContent='export failed: '+((r && r.error)||'unknown error');
+      }
+    }else{
+      // Browser fallback: hand the ZIP to the browser's save dialog.
+      const bytes=Uint8Array.from(atob(res.zip_b64), c=>c.charCodeAt(0));
+      const blob=new Blob([bytes],{type:'application/zip'});
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement('a');
+      a.href=url;
+      a.download=res.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 10000);
+      statusEl.textContent='export ZIP ('+res.files+' file(s)) handed to your browser — '+
+        'choose where to save it. The original upload is unchanged.';
+      showNextAction('Export the updated project, or reset for a new project.');
+    }
+  }catch(e){
+    statusEl.classList.add('error');
+    statusEl.textContent='export failed: '+e.message;
+  }finally{
+    btn.disabled=false;
+  }
+}
+document.getElementById('export-btn').addEventListener('click', exportProject);
 document.getElementById('scan-btn').addEventListener('click', async function(){
   const btn=this;
   btn.disabled=true;

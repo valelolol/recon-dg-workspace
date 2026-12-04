@@ -1153,6 +1153,249 @@ class WorkshopCliStartupTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 2)
 
 
+def _zip_bytes(entries):
+    """Build a base64-encoded ZIP from ``(name, text)`` entries (in memory)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, text in entries:
+            zf.writestr(name, text)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class WorkshopSessionHistoryTests(unittest.TestCase):
+    """Feature 1: the remediation plan, the applied package/version bumps,
+    and the verification result are retained for the session. A re-scan
+    never rebuilds the plan from the after-scan report; reset or uploading
+    a different project starts a fresh session."""
+
+    def setUp(self):
+        self.w = Workshop()
+        self.w.upload("uv.lock", b64(LOCKFILE_TEXT),
+                      "pyproject.toml", b64(MANIFEST_TEXT))
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON):
+            self.w.scan()
+        self.history = self.w.remediation_history
+
+    def _apply_alpha(self):
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+            run.return_value = mock.Mock(returncode=0, stderr="")
+            return self.w.apply("alpha", "1.1.0",
+                                "APPROVED alpha==1.1.0")
+
+    def _verify_clean(self):
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON_AFTER_FIX):
+            return self.w.verify()
+
+    def test_first_scan_seeds_history_with_the_original_plan(self):
+        self.assertIsNotNone(self.history)
+        plan = self.history["plan"]
+        self.assertIsNotNone(plan)
+        packages = plan["packages"]
+        self.assertEqual(len(packages), 1)
+        self.assertEqual(packages[0]["package_name"], "alpha")
+        self.assertEqual(packages[0]["target_version"], "1.1.0")
+        self.assertEqual(self.history["baseline_findings_count"],
+                         self.w.report.get("findings_count"))
+        self.assertEqual(self.history["applied"], [])
+        self.assertIsNone(self.history["verification"])
+        # The report itself carries the retained history.
+        self.assertIs(self.w.report["remediation"]["history"], self.history)
+
+    def test_apply_and_verify_recorded_in_history(self):
+        self._apply_alpha()
+        applied = self.history["applied"]
+        self.assertEqual(len(applied), 1)
+        self.assertEqual(applied[0]["package_name"], "alpha")
+        self.assertEqual(applied[0]["installed_version"], "1.0.0")
+        self.assertEqual(applied[0]["target_version"], "1.1.0")
+        self.assertTrue(applied[0]["applied_at"])
+        # The original plan survives the apply untouched.
+        self.assertEqual(self.history["plan"]["packages"][0]["target_version"],
+                         "1.1.0")
+        self._verify_clean()
+        verification = self.history["verification"]
+        self.assertIsNotNone(verification)
+        self.assertEqual(verification["status"], "verified")
+        self.assertEqual(verification["findings_before"],
+                         self.history["baseline_findings_count"])
+        self.assertEqual(verification["findings_after"], 0)
+        # The verified report carries the retained history.
+        self.assertIs(self.w.report["remediation"]["history"], self.history)
+
+    def test_rescan_keeps_plan_applied_and_verification(self):
+        # The regression this guards: a re-scan used to rebuild the report
+        # from the after-scan data and drop the plan / verification. The
+        # retained history must survive any later scan().
+        self._apply_alpha()
+        self._verify_clean()
+        plan_before = self.history["plan"]
+        applied_before = list(self.history["applied"])
+        verification_before = self.history["verification"]
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON_AFTER_FIX):
+            report = self.w.scan()
+        self.assertIs(self.history, self.w.remediation_history)
+        self.assertIs(plan_before, self.history["plan"])
+        self.assertEqual(applied_before, self.history["applied"])
+        self.assertIs(verification_before, self.history["verification"])
+        self.assertIs(report["remediation"]["history"], self.history)
+
+    def test_reset_clears_history(self):
+        self._apply_alpha()
+        self._verify_clean()
+        self.w.reset()
+        self.assertIsNone(self.w.remediation_history)
+
+    def test_different_lockfile_upload_clears_history(self):
+        self._apply_alpha()
+        self._verify_clean()
+        other = LOCKFILE_TEXT + "\n# a different project\n"
+        self.w.upload("uv.lock", b64(other),
+                      "pyproject.toml", b64(MANIFEST_TEXT))
+        self.assertIsNone(self.w.remediation_history)
+
+    def test_same_lockfile_reupload_keeps_history(self):
+        self._apply_alpha()
+        self._verify_clean()
+        # Re-uploading the SAME lockfile keeps the session (retained scan),
+        # so the remediation history stays.
+        self.w.upload("uv.lock", b64(LOCKFILE_TEXT),
+                      "pyproject.toml", b64(MANIFEST_TEXT))
+        self.assertIsNotNone(self.w.remediation_history)
+
+
+class WorkshopExportTests(unittest.TestCase):
+    """Feature 2: export the updated working copy as a SEPARATE copy.
+    The original upload is never modified; RECON-DG temp files, scan
+    reports, caches, and virtual environments are excluded; nested GitHub
+    ZIP layouts export with the project root at the top level."""
+
+    def setUp(self):
+        self.w = Workshop()
+        zip_b64 = _zip_bytes([
+            ("demo-project/uv.lock", LOCKFILE_TEXT),
+            ("demo-project/pyproject.toml", MANIFEST_TEXT),
+            ("demo-project/src/app.py", "print('hello')\n"),
+            ("demo-project/README.md", "# demo\n"),
+        ])
+        self.w.upload_zip(zip_b64, zip_name="demo-project.zip")
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON):
+            self.w.scan()
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+            run.return_value = mock.Mock(returncode=0, stderr="")
+            self.w.apply("alpha", "1.1.0", "APPROVED alpha==1.1.0")
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON_AFTER_FIX):
+            self.w.verify()
+
+    def test_export_contains_updated_manifest_lockfile_and_sources(self):
+        data, count = self.w.export_zip_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+            self.assertEqual(count, len(names))
+            for name in names:
+                self.assertTrue(name.startswith("demo-project/"), name)
+            self.assertIn("demo-project/uv.lock", names)
+            self.assertIn("demo-project/src/app.py", names)
+            self.assertIn("demo-project/README.md", names)
+            manifest = zf.read("demo-project/pyproject.toml").decode("utf-8")
+            self.assertIn("alpha==1.1.0", manifest)
+            self.assertNotIn("alpha==1.0.0", manifest)
+            app = zf.read("demo-project/src/app.py").decode("utf-8")
+            self.assertEqual(app, "print('hello')\n")
+
+    def test_export_excludes_temp_report_cache_and_venv(self):
+        # Apply created .orig backups; add RECON-DG-style artifacts.
+        pycache = os.path.join(self.w.workdir, "__pycache__")
+        os.makedirs(pycache, exist_ok=True)
+        with open(os.path.join(pycache, "mod.cpython-312.pyc"), "wb") as f:
+            f.write(b"\x00")
+        venv = os.path.join(self.w.workdir, ".venv", "lib")
+        os.makedirs(venv, exist_ok=True)
+        with open(os.path.join(venv, "x.py"), "w") as f:
+            f.write("x\n")
+        with open(os.path.join(self.w.workdir, "report.json"), "w") as f:
+            f.write("{}")
+        data, _ = self.w.export_zip_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+        for name in names:
+            base = os.path.basename(name)
+            self.assertFalse(base.endswith(".orig"), name)
+            self.assertFalse(name.endswith(".pyc"), name)
+            self.assertNotIn("__pycache__", name)
+            self.assertNotIn(".venv", name)
+            self.assertNotEqual(base, "report.json")
+        # The user's project files are all still there.
+        self.assertIn("demo-project/uv.lock", names)
+        self.assertIn("demo-project/src/app.py", names)
+
+    def test_export_does_not_modify_working_copy(self):
+        def snapshot():
+            out = {}
+            for dirpath, dirnames, filenames in os.walk(self.w.workdir):
+                for fn in filenames:
+                    full = os.path.join(dirpath, fn)
+                    with open(full, "rb") as f:
+                        out[os.path.relpath(full, self.w.workdir)] = f.read()
+            return out
+        before = snapshot()
+        self.w.export_zip_bytes()
+        self.w.export_to_path(os.path.join(tempfile.mkdtemp(), "out.zip"))
+        self.assertEqual(before, snapshot())
+
+    def test_export_twice_is_deterministic(self):
+        a, _ = self.w.export_zip_bytes()
+        b, _ = self.w.export_zip_bytes()
+        self.assertEqual(a, b)
+
+    def test_export_to_path_writes_a_separate_copy(self):
+        dest = os.path.join(tempfile.mkdtemp(), "copy.zip")
+        res = self.w.export_to_path(dest)
+        self.assertEqual(res["status"], "exported")
+        self.assertEqual(res["path"], os.path.abspath(dest))
+        self.assertTrue(os.path.exists(dest))
+        with zipfile.ZipFile(dest) as zf:
+            self.assertIn("demo-project/uv.lock", zf.namelist())
+        # The working copy is untouched by the export.
+        with open(self.w.manifest, encoding="utf-8") as f:
+            self.assertIn("alpha==1.1.0", f.read())
+
+    def test_export_default_name_uses_project_name(self):
+        self.assertEqual(self.w.export_default_name(), "demo-project.zip")
+
+    def test_export_without_session_raises(self):
+        # No working copy (fresh Workshop with a non-existent dir): a clear
+        # state error, not an empty archive.
+        w = Workshop(workdir=os.path.join(
+            tempfile.gettempdir(), "recon-dg-no-such-workdir"))
+        with self.assertRaises(WorkshopStateError):
+            w.export_zip_bytes()
+        with self.assertRaises(WorkshopStateError):
+            w.export_to_path("")
+
+    def test_nested_github_zip_exports_clean_project_root(self):
+        # No zip_name: the single top-level directory names the export.
+        w = Workshop()
+        zip_b64 = _zip_bytes([
+            ("my-repo-1.2.3/uv.lock", LOCKFILE_TEXT),
+            ("my-repo-1.2.3/pyproject.toml", MANIFEST_TEXT),
+            ("my-repo-1.2.3/docs/readme.md", "# repo\n"),
+        ])
+        w.upload_zip(zip_b64)
+        data, _ = w.export_zip_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+        self.assertTrue(names)
+        for name in names:
+            self.assertTrue(name.startswith("my-repo-1.2.3/"), name)
+        self.assertIn("my-repo-1.2.3/uv.lock", names)
+        self.assertIn("my-repo-1.2.3/docs/readme.md", names)
+
+
 class WorkshopHttpEndToEndTests(unittest.TestCase):
     """Full workflow through the real HTTP server (upload -> scan ->
     propose -> apply -> verify), with the OSV scanner and ``uv lock`` mocked.
@@ -1508,6 +1751,71 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
             self.fail("expected 400 for scan after reset")
         except urllib.error.HTTPError as e:
             self.assertEqual(e.code, 400)
+
+    def test_export_zip_through_http_returns_a_separate_copy(self):
+        # The /export endpoint returns the updated working copy as a
+        # base64 ZIP (downloadable; the user chooses the save location).
+        # The original upload / working copy is never modified.
+        self._request("POST", "/upload", {
+            "lockfile_name": "uv.lock",
+            "lockfile_b64": b64(LOCKFILE_TEXT),
+            "manifest_name": "pyproject.toml",
+            "manifest_b64": b64(MANIFEST_TEXT),
+        })
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON):
+            self._request("POST", "/scan")
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+            run.return_value = mock.Mock(returncode=0, stderr="")
+            self._request("POST", "/apply", {
+                "package": "alpha",
+                "target_version": "1.1.0",
+                "approval": "APPROVED alpha==1.1.0",
+            })
+        status, body = self._request("POST", "/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["filename"], "project.zip")
+        data = base64.b64decode(body["zip_b64"])
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+            self.assertEqual(body["files"], len(names))
+            self.assertEqual(body["size_bytes"], len(data))
+            for name in names:
+                self.assertTrue(name.startswith("project/"), name)
+            self.assertIn("project/uv.lock", names)
+            self.assertIn("project/pyproject.toml", names)
+            # The exported manifest carries the remediated pin.
+            manifest = zf.read("project/pyproject.toml").decode("utf-8")
+        self.assertIn("alpha==1.1.0", manifest)
+        self.assertNotIn("alpha==1.0.0", manifest)
+        # The working copy itself was not modified by the export.
+        with open(self.w.manifest, encoding="utf-8") as f:
+            self.assertIn("alpha==1.1.0", f.read())
+
+    def test_export_dest_path_writes_a_separate_file(self):
+        # The desktop shell's native Save-As mode: dest_path writes the
+        # archive straight to that location.
+        self._request("POST", "/upload", {
+            "lockfile_name": "uv.lock",
+            "lockfile_b64": b64(LOCKFILE_TEXT),
+        })
+        dest = os.path.join(tempfile.mkdtemp(), "saved-copy.zip")
+        status, body = self._request("POST", "/export", {"dest_path": dest})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "exported")
+        self.assertEqual(body["path"], os.path.abspath(dest))
+        self.assertTrue(os.path.exists(dest))
+        with zipfile.ZipFile(dest) as zf:
+            self.assertIn("project/uv.lock", zf.namelist())
+
+    def test_export_without_session_returns_an_error(self):
+        # No upload yet: a clear 4xx, not a 500.
+        try:
+            self._request("POST", "/export")
+            self.fail("expected an error for export without a session")
+        except urllib.error.HTTPError as e:
+            self.assertGreaterEqual(e.code, 400)
+            self.assertLess(e.code, 500)
 
 
 class WorkshopModelConfigTests(unittest.TestCase):

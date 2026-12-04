@@ -147,13 +147,97 @@ def _build_window_menu(webview) -> list:
     ]
 
 
+class _DesktopBridge:
+    """js_api object exposed to the dashboard page as ``window.pywebview.api``.
+
+    The dashboard's "Export updated project" button calls ``save_project`` so
+    the native Save As dialog can choose the destination — the browser/ZIP
+    download path is only a fallback for non-desktop (plain browser) runs.
+    The original uploaded project is never touched: the archive written here
+    is the remediated *working copy*, exported as a separate file.
+    """
+
+    def save_project(self, zip_b64: str, filename: str) -> dict:
+        """Write the base64 ZIP archive via a native Save As dialog.
+
+        Returns ``{"saved": <path>}`` on success, ``{"cancelled": True}`` when
+        the user dismisses the dialog, or ``{"error": <message>}`` when the
+        dialog or the write fails.
+        """
+        try:
+            data = base64.b64decode(zip_b64)
+        except Exception:
+            return {"error": "The export archive could not be decoded."}
+        dest = None
+        # Preferred path: pywebview's own dialog. The API moved between
+        # major versions — v5 exposes a module-level ``create_file_dialog``
+        # (``webview.SAVE_DIALOG``); v6 makes it a method on the active
+        # ``Window`` (``webview.FileDialog.SAVE``). Support both: the Windows
+        # workflow installs pywebview unpinned, so either major may be present.
+        try:
+            import webview
+            filename = filename or "recon-dg-export.zip"
+            file_types = ("ZIP archive (*.zip)", "All files (*.*)")
+            result = None
+            module_fn = getattr(webview, "create_file_dialog", None)
+            if callable(module_fn):
+                save_type = getattr(webview, "SAVE_DIALOG", 30)
+                result = module_fn(save_type, save_filename=filename,
+                                   file_types=file_types)
+            else:
+                window = webview.active_window()
+                if window is not None:
+                    save_type = getattr(
+                        getattr(webview, "FileDialog", None), "SAVE", 30)
+                    result = window.create_file_dialog(
+                        save_type, save_filename=filename,
+                        file_types=file_types)
+            if result:
+                if isinstance(result, str):
+                    dest = result
+                elif isinstance(result, (list, tuple)) and result:
+                    dest = result[0]
+        except Exception:
+            dest = None
+        # Fallback: a Tk file dialog (the frozen build already ships Tk for the
+        # error message boxes).
+        if not dest:
+            try:
+                import tkinter
+                from tkinter import filedialog
+
+                root = tkinter.Tk()
+                root.withdraw()
+                try:
+                    dest = filedialog.asksaveasfilename(
+                        title="Save updated project",
+                        defaultextension=".zip",
+                        initialfile=filename or "recon-dg-export.zip",
+                        filetypes=[("ZIP archive", "*.zip")],
+                    )
+                finally:
+                    root.destroy()
+            except Exception:
+                dest = None
+        if not dest:
+            return {"cancelled": True}
+        try:
+            with open(dest, "wb") as f:
+                f.write(data)
+        except Exception as exc:
+            return {"error": f"Could not write the archive: {exc}"}
+        return {"saved": dest}
+
+
 def _run_window(url: str) -> bool:
     """Open the dashboard in an app window and block until the user quits.
 
     Uses a python-webview app window: a real, resizable, titled window tied to
     the process. Closing the window makes ``webview.start()`` return, so the
     caller can stop the backend and the process can exit cleanly. The window
-    also exposes a Window menu with Maximize / Full Screen / Restore.
+    also exposes a Window menu with Maximize / Full Screen / Restore. The
+    ``_DesktopBridge`` js_api gives the page a native Save As dialog for the
+    "Export updated project" action.
 
     Returns ``True`` if the window ran and was closed, or ``False`` if the
     window could not be opened. We deliberately do NOT fall back to the default
@@ -174,6 +258,7 @@ def _run_window(url: str) -> bool:
             url,
             resizable=True,
             menu=_build_window_menu(webview),
+            js_api=_DesktopBridge(),
         )
         webview.start()  # blocks until the window is closed
         return True
