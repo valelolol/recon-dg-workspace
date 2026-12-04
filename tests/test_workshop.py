@@ -49,6 +49,14 @@ dev = [
 ]
 '''
 
+# Pinned requirements inventory matching the OSV fixtures (alpha 1.0.0 is
+# the vulnerable package). ``package==version`` lines are what both
+# ``parse_requirements`` and OSV-Scanner's source mode read.
+REQUIREMENTS_TEXT = "alpha==1.0.0\nbeta==2.0.0\n"
+# A second requirements file (dev pins only) used to exercise selection:
+# when several requirements*.txt exist, the scan picks one and reports it.
+REQUIREMENTS_DEV_TEXT = "requests==2.0.0\n"
+
 # OSV-Scanner shaped payload: alpha 1.0.0 is vulnerable, fixed in 1.1.0.
 OSV_JSON = {
     "results": [
@@ -386,6 +394,282 @@ class WorkshopUploadTests(unittest.TestCase):
         self.assertNotEqual(self.w.workdir, extraction_root)
         self.assertIsNone(self.w._zip_root)
 
+
+
+class WorkshopRequirementsScanTests(unittest.TestCase):
+    """ZIP uploads without a lockfile: a pinned requirements*.txt must be
+    detected, selected and scanned (GitHub repo ZIPs), with scanning kept
+    separate from remediation -- a requirements project has no lockfile to
+    regenerate, so no dependency changes are ever applied automatically."""
+
+    def setUp(self):
+        self.w = Workshop()
+
+    def _zip_b64(self, files, nested=True):
+        """Build an in-memory ZIP whose entries carry ``files`` text.
+
+        ``nested`` wraps everything in one top-level directory, the layout
+        GitHub's "Download ZIP" produces for a repository.
+        """
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            prefix = "my-project/" if nested else ""
+            for name, text in files.items():
+                zf.writestr(prefix + name, text)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    # -- upload: detection, selection, reported status --------------------
+
+    def test_zip_requirements_only_selected_as_scan_input(self):
+        res = self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        self.assertEqual(res["scan_kind"], "requirements")
+        self.assertEqual(res["scan_input"], "requirements.txt")
+        self.assertTrue(res["scan_available"])
+        self.assertFalse(res["remediation_available"])
+        self.assertEqual(res["selected_requirements"], "requirements.txt")
+        self.assertEqual(res["found"]["requirements"], ["requirements.txt"])
+        # No lockfile / manifest in the archive: nothing is invented.
+        self.assertIsNone(res["lockfile"])
+        self.assertEqual(res["manifest_name"], "")
+        notes = "\n".join(res["notes"])
+        self.assertIn("No uv.lock found", notes)
+        self.assertIn("Remediation is unavailable", notes)
+        # The working copy is re-rooted at the directory holding the file
+        # (the ZIP nests the project one level deep).
+        assert self.w.requirements is not None
+        self.assertEqual(os.path.dirname(self.w.requirements), self.w.workdir)
+        with open(self.w.requirements, encoding="utf-8") as f:
+            self.assertEqual(f.read(), REQUIREMENTS_TEXT)
+
+    def test_zip_requirements_nested_deeply_reroots_workdir(self):
+        res = self.w.upload_zip(
+            self._zip_b64({"outer/inner/requirements.txt": REQUIREMENTS_TEXT},
+                          nested=False),
+            "project.zip")
+        self.assertEqual(res["scan_kind"], "requirements")
+        assert self.w.requirements is not None
+        self.assertEqual(os.path.dirname(self.w.requirements), self.w.workdir)
+
+    def test_multiple_requirements_files_canonical_preferred(self):
+        res = self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT,
+                           "requirements-dev.txt": REQUIREMENTS_DEV_TEXT}),
+            "project.zip")
+        self.assertEqual(res["selected_requirements"], "requirements.txt")
+        self.assertEqual(res["found"]["requirements"],
+                         ["requirements.txt", "requirements-dev.txt"])
+        # The selection is reported, including which file was not scanned.
+        notes = "\n".join(res["notes"])
+        self.assertIn("Multiple requirements files found", notes)
+        self.assertIn("Not scanned: requirements-dev.txt", notes)
+
+    def test_shallower_requirements_file_preferred_over_deeper(self):
+        # Depth wins over the canonical name: the shallowest requirements
+        # file is the scan input (it is the project's own pin list).
+        res = self.w.upload_zip(
+            self._zip_b64({"requirements-dev.txt": REQUIREMENTS_DEV_TEXT,
+                           "src/requirements.txt": REQUIREMENTS_TEXT},
+                          nested=False),
+            "project.zip")
+        self.assertEqual(res["selected_requirements"], "requirements-dev.txt")
+        notes = "\n".join(res["notes"])
+        self.assertIn("Not scanned: src/requirements.txt", notes)
+
+    def test_lockfile_takes_precedence_over_requirements(self):
+        # The existing uv.lock flow is unchanged: with a lockfile present,
+        # the scan input stays the lockfile even when requirements files
+        # exist, and the requirements state is not marked as the scan input.
+        res = self.w.upload_zip(
+            self._zip_b64({"uv.lock": LOCKFILE_TEXT,
+                           "requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        self.assertEqual(res["scan_kind"], "lockfile")
+        self.assertEqual(res["scan_input"], "uv.lock")
+        self.assertTrue(res["scan_available"])
+        self.assertIsNone(self.w.requirements)
+        self.assertEqual(self.w.requirements_name, "")
+        # The requirements files are still listed as found.
+        self.assertEqual(res["found"]["requirements"], ["requirements.txt"])
+        notes = "\n".join(res["notes"])
+        self.assertIn("not used", notes)
+
+    def test_zip_source_only_reports_no_dependency_declaration(self):
+        res = self.w.upload_zip(
+            self._zip_b64({"src/app.py": "import os\n",
+                           "README.md": "demo project"}),
+            "project.zip")
+        self.assertIsNone(res["scan_input"])
+        self.assertIsNone(res["scan_kind"])
+        self.assertFalse(res["scan_available"])
+        self.assertFalse(res["remediation_available"])
+        self.assertIn("dependency declarations", res["missing"])
+        notes = "\n".join(res["notes"])
+        self.assertIn("cannot infer dependencies", notes)
+        # Scanning a source-only upload fails with a clear state error.
+        with self.assertRaises(WorkshopStateError):
+            self.w.scan()
+
+    def test_zip_pyproject_only_marks_resolvable_scan(self):
+        res = self.w.upload_zip(
+            self._zip_b64({"pyproject.toml": MANIFEST_TEXT}),
+            "project.zip")
+        self.assertEqual(res["scan_kind"], "pyproject")
+        self.assertTrue(res["scan_available"])
+        self.assertTrue(res["remediation_available"])
+        self.assertIn("pyproject.toml", res["scan_input"])
+        notes = "\n".join(res["notes"])
+        self.assertIn("uv lock", notes)
+
+    # -- scan: requirements flow builds an inventory-only report ----------
+
+    def test_scan_requirements_flow_reports_findings_without_phei(self):
+        self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON) as mock_scan:
+            report = self.w.scan()
+        # The scan targets the working directory in source mode, exactly as
+        # the lockfile flow does: the scanner analyzes the real upload.
+        self.assertEqual(mock_scan.call_args[0][0], self.w.workdir)
+        self.assertTrue(mock_scan.call_args[1].get("source", False))
+        # Scanner findings stay authoritative.
+        self.assertEqual(self.w.baseline_osv, OSV_JSON)
+        self.assertEqual(self.w.progress, "scan complete")
+        assert self.w.scan_result is not None
+        self.assertEqual(len(self.w.scan_result.findings), 1)
+        self.assertEqual(self.w.scan_result.findings[0].fixed_versions,
+                         ("1.1.0",))
+        # Inventory-only graph: both packages are nodes, but no topology is
+        # known, so no score is fabricated.
+        self.assertEqual(report["topology"]["node_count"], 2)
+        self.assertEqual(report["topology_status"], "unavailable")
+        self.assertEqual(report["phei"]["status"], "unavailable")
+        self.assertIsNone(report["phei"]["score"])
+        self.assertEqual(report["risk"]["status"], "unavailable")
+        self.assertEqual(report["scan_mode"], "requirements")
+
+    def test_scan_pyproject_only_resolves_lock_then_scans(self):
+        self.w.upload_zip(
+            self._zip_b64({"pyproject.toml": MANIFEST_TEXT}),
+            "project.zip")
+        workdir = self.w.workdir
+
+        def fake_uv_lock(args, **kwargs):
+            # Stand in for `uv lock`: write the fixture lockfile next to the
+            # manifest, exactly where _resolve_pyproject_lock expects it.
+            with open(os.path.join(kwargs["cwd"], "uv.lock"), "w",
+                      encoding="utf-8") as f:
+                f.write(LOCKFILE_TEXT)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch("src.web.workshop.run_tool_subprocess",
+                        side_effect=fake_uv_lock):
+            with mock.patch("src.pipeline.run_osv_scanner",
+                            return_value=OSV_JSON):
+                report = self.w.scan()
+        # The manifest was resolved to a lockfile; the scan then runs the
+        # existing lockfile flow on it (known topology -> PHEI available).
+        self.assertTrue(self.w.pyproject_lock_generated)
+        self.assertEqual(self.w.scan_kind, "lockfile")
+        self.assertEqual(self.w.lockfile_name, "uv.lock")
+        self.assertEqual(self.w.lockfile, os.path.join(workdir, "uv.lock"))
+        self.assertEqual(report["phei"]["status"], "available")
+        self.assertEqual(report["scan_mode"], "dependency_graph")
+
+    def test_scan_pyproject_resolve_failure_reports_why(self):
+        self.w.upload_zip(
+            self._zip_b64({"pyproject.toml": MANIFEST_TEXT}),
+            "project.zip")
+
+        def fail_uv_lock(args, **kwargs):
+            return mock.Mock(returncode=1, stdout="",
+                             stderr="could not resolve alpha==1.0.0")
+
+        with mock.patch("src.web.workshop.run_tool_subprocess",
+                        side_effect=fail_uv_lock):
+            with self.assertRaises(WorkshopError) as ctx:
+                self.w.scan()
+        # Dependency data is never invented: the scan fails with the
+        # resolver's own reason, not a fabricated report.
+        self.assertIn("could not resolve", str(ctx.exception))
+        self.assertIsNone(self.w.report)
+
+    # -- remediation gating: scanning does not imply fixing ---------------
+
+    def test_apply_blocked_for_requirements_project(self):
+        self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON):
+            self.w.scan()
+        with self.assertRaises(WorkshopStateError) as ctx:
+            self.w.apply("alpha", "1.1.0", approval="alpha")
+        self.assertIn("remediation is unavailable", str(ctx.exception))
+        # Nothing was written: no lockfile may appear in the working copy.
+        self.assertIsNone(self.w.lockfile)
+        self.assertEqual(os.listdir(self.w.workdir), ["requirements.txt"])
+
+    def test_verify_blocked_for_requirements_project(self):
+        self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON):
+            self.w.scan()
+        with self.assertRaises(WorkshopStateError) as ctx:
+            self.w.verify()
+        self.assertIn("verification needs a lockfile", str(ctx.exception))
+
+    # -- session state ------------------------------------------------------
+
+    def test_snapshot_reports_scan_and_remediation_availability(self):
+        before = self.w.snapshot()
+        self.assertFalse(before["scan_available"])
+        self.assertIsNone(before["scan_kind"])
+        self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        snap = self.w.snapshot()
+        self.assertEqual(snap["scan_kind"], "requirements")
+        self.assertTrue(snap["scan_available"])
+        self.assertFalse(snap["remediation_available"])
+        self.assertEqual(snap["requirements_name"], "requirements.txt")
+        self.assertEqual(snap["requirements_files"], ["requirements.txt"])
+        self.assertFalse(snap["has_lockfile"])
+
+    def test_advanced_upload_clears_requirements_state(self):
+        # The advanced (lockfile upload) path replaces the session's scan
+        # input: requirements state from a previous ZIP upload must not
+        # leak into the new session.
+        self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        self.w.upload("uv.lock", b64(LOCKFILE_TEXT))
+        self.assertIsNone(self.w.requirements)
+        self.assertEqual(self.w.requirements_name, "")
+        self.assertEqual(self.w.requirements_files, [])
+        self.assertEqual(self.w.scan_kind, "lockfile")
+        snap = self.w.snapshot()
+        self.assertIsNone(snap["requirements_name"])
+        self.assertTrue(snap["scan_available"])
+
+    def test_reset_clears_requirements_state(self):
+        self.w.upload_zip(
+            self._zip_b64({"requirements.txt": REQUIREMENTS_TEXT}),
+            "project.zip")
+        self.w.reset()
+        self.assertIsNone(self.w.requirements)
+        self.assertEqual(self.w.requirements_name, "")
+        self.assertEqual(self.w.requirements_files, [])
+        self.assertIsNone(self.w.scan_kind)
+        self.assertFalse(self.w.pyproject_lock_generated)
+        snap = self.w.snapshot()
+        self.assertFalse(snap["scan_available"])
+        self.assertFalse(snap["remediation_available"])
 
 
 class WorkshopScanTests(unittest.TestCase):

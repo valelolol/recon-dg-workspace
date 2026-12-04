@@ -86,11 +86,32 @@ def build_report(
       baseline against the current (after) scan.
     """
     graph = parse_uv_lock(lockfile, tool=tool)
+    return build_report_from_graph(
+        graph, osv_json,
+        source_label=osv_path or lockfile,
+        before_osv_json=before_osv_json,
+    )
+
+
+def build_report_from_graph(
+    graph,
+    osv_json: dict,
+    source_label: str = "",
+    before_osv_json: dict | None = None,
+) -> dict:
+    """Build the report from an already-parsed dependency graph.
+
+    Used when the graph does not come from a lockfile -- e.g. a pinned
+    ``requirements.txt`` inventory (``src.parser.parser.parse_requirements``)
+    whose ``edge_availability`` is ``"unavailable"`` by contract: PHEI stays
+    unavailable and no score is fabricated, while the scanner findings remain
+    authoritative. Same additive contract as :func:`build_report`.
+    """
     # Reuse the OSV findings already in osv_json (avoids re-reading a file and
     # keeps graph + scan on the identical resolved versions).
-    base_report = _normalize_from_json(osv_json, source_label=osv_path or lockfile)
+    base_report = _normalize_from_json(osv_json, source_label=source_label)
     # build_topology_report re-attaches the same raw findings to the graph
-    # (scanner output is authoritative; graph + scan share the lockfile's
+    # (scanner output is authoritative; graph + scan share the input's
     # resolved versions).
     report = build_topology_report(base_report, graph, osv_json)
     report["remediation"] = _build_remediation(osv_json, before_osv_json)

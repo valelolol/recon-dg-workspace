@@ -1008,12 +1008,16 @@ function renderSession(){
   }
   const s=session;
   const parts=[];
-  if(s.has_lockfile) parts.push('lockfile: '+ (s.has_lockfile?'uploaded':'-'));
+  if(s.has_lockfile) parts.push('lockfile: uploaded');
+  if(s.requirements_name) parts.push('scan input: '+s.requirements_name);
   if(s.has_manifest) parts.push('manifest: uploaded');
   if(s.has_scan) parts.push('scanned');
   if(s.has_agent) parts.push('analyzed');
   statusEl.textContent=parts.length?parts.join(' · '):'No project uploaded yet.';
-  document.getElementById('scan-btn').disabled = !s.has_lockfile;
+  // Scanning is available for lockfile / requirements / (resolvable)
+  // pyproject uploads; fall back to has_lockfile for old snapshots.
+  const canScan=(s.scan_available==null)?s.has_lockfile:s.scan_available;
+  document.getElementById('scan-btn').disabled=!canScan;
 }
 
 // Show a "next action" banner (hidden when empty) so the user always knows
@@ -1082,31 +1086,44 @@ function fileToB64(file){
   });
 }
 
+// Remove the status notes from a previous upload. Each upload replaces the
+// session's scan input, so notes about an earlier upload are stale.
+function clearUploadNotes(){
+  document.querySelectorAll('.upload-note').forEach(p=>p.remove());
+}
+
 async function uploadZip(){
   const file=document.getElementById('zip-file').files[0];
   const statusEl=document.getElementById('upload-status');
   if(!file){ statusEl.textContent='select a project ZIP first.'; return; }
   statusEl.textContent='uploading project…';
+  clearUploadNotes();
   try{
     const zip_b64=await fileToB64(file);
     const res=await post('/upload',{zip_b64:zip_b64, zip_name:file.name});
     statusEl.textContent='uploaded '+res.zip_name;
+    if(res.scan_input){
+      statusEl.textContent+=' — scan input: '+res.scan_input;
+    }
     if(res.missing&&res.missing.length){
       statusEl.textContent+=' — missing: '+res.missing.join(', ');
     }
+    let noteAnchor=statusEl;
     (res.notes||[]).forEach(n=>{
       const p=document.createElement('p');
-      p.className='note';
+      p.className='note upload-note';
       p.textContent=n;
-      statusEl.parentNode.insertBefore(p, statusEl.nextSibling);
+      noteAnchor.parentNode.insertBefore(p, noteAnchor.nextSibling);
+      noteAnchor=p;
     });
     await refreshSession();
     render();
-    document.getElementById('scan-btn').disabled=!res.lockfile;
-    if(res.lockfile){
-      showNextAction('Run the scan to collect findings.');
+    document.getElementById('scan-btn').disabled=!res.scan_available;
+    if(res.scan_available){
+      showNextAction('Run the scan to collect findings.'
+        +(res.remediation_available?'':' Remediation is unavailable for this upload — see the notes above.'));
     } else {
-      showNextAction('');
+      showNextAction('Add a dependency declaration (uv.lock, a pinned requirements.txt, or pyproject.toml) and re-upload to scan.');
     }
   }catch(e){
     statusEl.textContent='upload failed: '+e.message;
@@ -1119,6 +1136,7 @@ async function uploadAndSave(){
   const statusEl=document.getElementById('upload-status');
   if(!lf){ statusEl.textContent='select a lockfile first.'; return; }
   statusEl.textContent='uploading…';
+  clearUploadNotes();
   try{
     const lockfile_b64 = lf ? await fileToB64(lf) : null;
     const manifest_b64 = mf ? await fileToB64(mf) : null;
@@ -1177,6 +1195,7 @@ document.getElementById('reset') && document.getElementById('reset').addEventLis
     document.getElementById('session-status').textContent='Session cleared.';
     document.getElementById('scan-btn').disabled=true;
     document.getElementById('upload-status').textContent='';
+    clearUploadNotes();
     showNextAction('');
     render();
   }catch(e){
