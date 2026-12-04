@@ -1,10 +1,10 @@
 # STATUS — Recon-DG
 
-**Date:** 2026-12-03 (CST)
+**Date:** 2026-12-04 (CST)
 **Host:** vale-llm
-**Active branch:** `feat/interactive-demo` (local working branch; in sync with `origin/feat/interactive-demo` — requirements-ZIP scan support `37b27a6` + docs commit, pushed this session; `feat/inventory-report` is behind; `main` contains the W10→W11 merge via PR #15).
-**Last feature commit:** requirements-only ZIP scan support (2026-12-03, `37b27a6` "feat(web): scan requirements-only project ZIPs; separate scan from remediation") — supersedes the dashboard startup hang fix (`3005c25`).
-**Local worktree:** clean (after committing the feature + docs). Untracked (pre-existing, untouched): `uv.lock`, `docs/demo-validation/rehearsal-2026-11-29/`.
+**Active branch:** `feat/interactive-demo` (local working branch; in sync with `origin/feat/interactive-demo` after pushing this session's remediation rollback fix `de9f9b0` + docs commit; `feat/inventory-report` is behind; `main` contains the W10→W11 merge via PR #15).
+**Last feature commit:** remediation apply rollback fix (2026-12-04, `de9f9b0` "fix(web): roll back manifest+lockfile when uv lock fails in apply") — supersedes requirements-only ZIP scan support (`37b27a6`).
+**Local worktree:** clean (after committing the fix + docs). Untracked (pre-existing, untouched): `uv.lock`, `docs/demo-validation/rehearsal-2026-11-29/`.
 **Published baseline:** `83b10fb` ("feat: add opt-in explanations and read-only dashboard", 2026-10-19) — last implementation baseline before the W10 serializer + dashboard-validation work (`b899ce8`, `3b7de56`, `d0d2d80`).
 
 `6129e14` ("feat(agent): add evidence-grounded remediation verification", 2026-10-10)
