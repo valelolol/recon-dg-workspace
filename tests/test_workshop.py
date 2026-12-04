@@ -1036,6 +1036,82 @@ class WorkshopBatchApplyTests(unittest.TestCase):
             self.w.apply(["alpha", "beta"], None, None)
 
 
+class WorkshopFailedApplyRollbackTests(unittest.TestCase):
+    """A failed ``uv lock`` must roll the working copy back to its pre-apply
+    state.
+
+    ``apply`` edits the manifest before regenerating the lockfile, so without
+    a rollback a failed apply leaves the manifest on the new pin while the
+    lockfile still resolves the old one. Every later apply then rejects the
+    change ("expected exactly one '<pkg>==<installed>' pin in the manifest;
+    found 0") — the reported HTTP 500 chain after a failed individual apply.
+    """
+
+    def setUp(self):
+        self.w = Workshop()
+        self.w.upload("uv.lock", b64(LOCKFILE_TEXT),
+                      "pyproject.toml", b64(MANIFEST_TEXT))
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON_TWO_PACKAGES):
+            self.w.scan()
+
+    def _files(self):
+        assert self.w.manifest is not None and self.w.lockfile is not None
+        with open(self.w.manifest, "rb") as f:
+            manifest = f.read()
+        with open(self.w.lockfile, "rb") as f:
+            lockfile = f.read()
+        return manifest, lockfile
+
+    def _manifest_text(self):
+        assert self.w.manifest is not None
+        return self.w._read(self.w.manifest)
+
+    def test_failed_uv_lock_rolls_back_manifest_and_lockfile(self):
+        before = self._files()
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+            run.return_value = mock.Mock(returncode=1, stderr="resolution failed")
+            with self.assertRaises(WorkshopError):
+                self.w.apply("alpha", "1.1.0", "APPROVED alpha==1.1.0")
+        self.assertEqual(self._files(), before)
+        manifest_text = self._manifest_text()
+        self.assertIn("alpha==1.0.0", manifest_text)
+        self.assertNotIn("alpha==1.1.0", manifest_text)
+
+    def test_failed_apply_then_batch_apply_still_works(self):
+        # The reported failure chain: an individual apply fails at `uv lock`
+        # (interdependent packages cannot be bumped alone), then a batch
+        # apply of the same packages must still find the expected pins and
+        # succeed instead of failing with "ambiguous change" (HTTP 500).
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+            run.return_value = mock.Mock(returncode=1, stderr="resolution failed")
+            with self.assertRaises(WorkshopError):
+                self.w.apply("alpha", "1.1.0", "APPROVED alpha==1.1.0")
+            run.return_value = mock.Mock(returncode=0, stderr="")
+            res = self.w.apply(
+                ["alpha", "beta"],
+                approval="APPROVED alpha==1.1.0\nAPPROVED beta==2.1.0")
+        self.assertEqual(res["status"], "applied")
+        self.assertEqual(res["target_versions"], ["1.1.0", "2.1.0"])
+        manifest_text = self._manifest_text()
+        self.assertIn("alpha==1.1.0", manifest_text)
+        self.assertIn("beta==2.1.0", manifest_text)
+
+    def test_unlaunchable_uv_raises_clear_error_and_rolls_back(self):
+        # `uv` missing from PATH (the frozen Windows build on a machine
+        # without uv) must surface a plain, actionable error — not an opaque
+        # launch failure — and must roll the working copy back like any
+        # other failed apply.
+        before = self._files()
+        with mock.patch("src.web.workshop.run_tool_subprocess",
+                        side_effect=FileNotFoundError("uv not found")):
+            with self.assertRaises(WorkshopError) as ctx:
+                self.w.apply("alpha", "1.1.0", "APPROVED alpha==1.1.0")
+        self.assertIn("uv", str(ctx.exception).lower())
+        self.assertIn("rolled back", str(ctx.exception))
+        self.assertEqual(self._files(), before)
+
+
 class WorkshopCliStartupTests(unittest.TestCase):
     """CLI startup modes: the workshop session is attached by default
     (the dashboard starts blank until the first scan); ``--read-only`` serves
@@ -1231,6 +1307,47 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
             self.assertEqual(verification["summary"]["resolved_count"], 2)
             self.assertEqual(verification["summary"]["unchanged_count"], 0)
             self.assertEqual(verification["summary"]["regression_count"], 0)
+
+    def test_failed_apply_does_not_break_subsequent_apply(self):
+        # Reported regression: an individual apply whose `uv lock` fails
+        # returned HTTP 500 and left the working copy inconsistent (manifest
+        # on the new pin, lockfile stale), so every later apply rejected the
+        # change ("ambiguous change") — also HTTP 500. With the rollback the
+        # failed apply returns 500 once, and the next apply succeeds.
+        self._request("POST", "/upload", {
+            "lockfile_name": "uv.lock",
+            "lockfile_b64": b64(LOCKFILE_TEXT),
+            "manifest_name": "pyproject.toml",
+            "manifest_b64": b64(MANIFEST_TEXT),
+        })
+        with mock.patch("src.pipeline.run_osv_scanner",
+                        return_value=OSV_JSON_TWO_PACKAGES):
+            self._request("POST", "/scan")
+        # Individual apply fails at `uv lock` -> 500, working copy rolled back.
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+            run.return_value = mock.Mock(returncode=1, stderr="resolution failed")
+            try:
+                self._request("POST", "/apply", {
+                    "package": "alpha",
+                    "target_version": "1.1.0",
+                    "approval": "APPROVED alpha==1.1.0",
+                })
+                self.fail("expected 500 for a failed uv lock")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 500)
+        # The next apply (batch, lock regeneration succeeding) must work.
+        with mock.patch("src.web.workshop.run_tool_subprocess") as run:
+            run.return_value = mock.Mock(returncode=0, stderr="")
+            status, body = self._request("POST", "/apply", {
+                "packages": ["alpha", "beta"],
+                "approve": True,
+            })
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "applied")
+        assert self.w.manifest is not None
+        manifest_text = open(self.w.manifest, encoding="utf-8").read()
+        self.assertIn("alpha==1.1.0", manifest_text)
+        self.assertIn("beta==2.1.0", manifest_text)
 
     def test_original_repository_files_untouched_after_workflow(self):
         # The originals in the repository (test fixtures) must be byte-for-byte

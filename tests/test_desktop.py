@@ -69,23 +69,46 @@ class TestRunWindow(unittest.TestCase):
 
     def test_window_menu_contains_fullscreen_and_maximize(self):
         """The Window menu must expose a fullscreen toggle and a maximize action."""
-        import webview
+        # Same convention as the rest of this file: the real pywebview backend
+        # needs a GUI, so the module is swapped for a fake. Real (non-MagicMock)
+        # classes are required here because the menu items are checked with
+        # isinstance(item, MenuAction).
+        class FakeMenuAction:
+            def __init__(self, title, function=None):
+                self.title = title
+                self.function = function
 
-        menu = app._build_window_menu(webview)
+        class FakeMenuSeparator:
+            def __init__(self):
+                self.title = None
+
+        class FakeMenu:
+            def __init__(self, title, items):
+                self.title = title
+                self.items = items
+
+        fake_webview = mock.MagicMock()
+        fake_webview.Menu = FakeMenu
+        fake_webview.menu.MenuAction = FakeMenuAction
+        fake_webview.menu.MenuSeparator = FakeMenuSeparator
+
+        menu = app._build_window_menu(fake_webview)
 
         # Exactly one top-level menu, titled "Window".
         self.assertEqual(len(menu), 1)
         self.assertEqual(menu[0].title, "Window")
 
         # The action titles present (separators excluded).
-        action_titles = [item.title for item in menu[0].items if isinstance(item, webview.menu.MenuAction)]
+        action_titles = [item.title for item in menu[0].items
+                         if isinstance(item, FakeMenuAction)]
         self.assertIn("Maximize", action_titles)
         self.assertIn("Full Screen", action_titles)
         self.assertIn("Restore", action_titles)
 
         # The fullscreen action must carry a callable that toggles fullscreen.
         full_screen_action = next(
-            item for item in menu[0].items if isinstance(item, webview.menu.MenuAction) and item.title == "Full Screen"
+            item for item in menu[0].items
+            if isinstance(item, FakeMenuAction) and item.title == "Full Screen"
         )
         self.assertTrue(callable(full_screen_action.function))
 

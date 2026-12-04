@@ -227,6 +227,24 @@ class Workshop:
             f.write(text)
         return path
 
+    def _rollback_apply(self) -> None:
+        """Restore the manifest and lockfile from the ``.orig`` backups taken
+        at the start of :meth:`apply`.
+
+        ``apply`` edits the manifest before regenerating the lockfile, so a
+        failed ``uv lock`` would otherwise leave the working copy inconsistent
+        (manifest on the new pin, lockfile still resolving the old one) and
+        every later apply/verify would fail against that state. The backups
+        live in the working directory (see :meth:`_write`); they are kept
+        after the rollback so the pre-apply state stays recoverable.
+        """
+        for path in (self.manifest, self.lockfile):
+            if path is None:
+                continue
+            backup = os.path.join(self.workdir, os.path.basename(path) + ".orig")
+            if os.path.exists(backup):
+                shutil.copyfile(backup, path)
+
     def upload_zip(self, zip_b64: Optional[str],
                    zip_name: Optional[str] = None) -> dict:
         """Safely extract an uploaded project ZIP into an isolated working copy.
@@ -722,12 +740,16 @@ class Workshop:
         "Approve and apply" button. When ``approve`` is False, a matching
         approval text is required. On success the manifest pins are updated,
         the manifest + lockfile are backed up (``.orig``), and the lockfile is
-        regenerated via ``uv lock``. Returns a summary dict.
+        regenerated via ``uv lock``. If ``uv lock`` fails or cannot be
+        launched, the manifest and lockfile are rolled back from the ``.orig``
+        backups, so a failed apply never leaves the working copy inconsistent
+        (new manifest pin + stale lockfile) and later applies keep working.
+        Returns a summary dict.
 
         Raises :class:`WorkshopError` when there is no manifest, a package has
         no bounded remediation, the target version does not match, the
         approval does not match (when ``approve`` is not set), or ``uv lock``
-        fails.
+        fails (the change is rolled back before the error is raised).
         """
         if not approval and not approve:
             raise WorkshopStateError("package, target_version and approval are required")
@@ -816,23 +838,44 @@ class Workshop:
         self.progress = "applying changes…"
         self._write(os.path.basename(self.manifest), new_text)
 
-        # Regenerate the lockfile (package-manager-native). Best-effort: if the
-        # lockfile is present we regenerate it; if `uv lock` fails we surface a
-        # clear error (the manifest is already updated and backed up).
+        # Regenerate the lockfile (package-manager-native). The manifest has
+        # already been edited above, so a failure here MUST roll the working
+        # copy back: leaving the manifest on the new pin while the lockfile
+        # still resolves the old one makes every later apply/verify fail
+        # against the inconsistent state (the next apply cannot find the pin
+        # it expects and rejects the change -> HTTP 500). The .orig backups
+        # taken before the edit are the rollback source; they are kept after
+        # the rollback so the pre-apply state stays recoverable either way.
         lockregenerated = False
         if self.lockfile is not None and os.path.exists(self.lockfile):
             self._write(os.path.basename(self.lockfile) + ".orig", self._read(self.lockfile))
             self.progress = "regenerating lockfile (uv lock)…"
-            proc = run_tool_subprocess(
-                ["uv", "lock"],
-                capture_output=True,
-                cwd=os.path.dirname(self.manifest),
-            )
-            if proc.returncode != 0:
+            try:
+                proc = run_tool_subprocess(
+                    ["uv", "lock"],
+                    capture_output=True,
+                    cwd=os.path.dirname(self.manifest),
+                )
+            except OSError as exc:
+                # uv missing from PATH / not launchable (e.g. the frozen
+                # Windows build on a machine without uv): surface a plain,
+                # actionable error instead of an opaque launch failure — and
+                # roll the manifest back like any other failed apply.
+                self._rollback_apply()
                 raise WorkshopError(
-                    "uv lock failed; the manifest was updated but the lockfile "
-                    "was not regenerated. Restore from the .orig backups if "
-                    "needed.\n" + proc.stderr.strip())
+                    "`uv lock` could not be launched, so the apply was rolled "
+                    "back (manifest and lockfile restored from their .orig "
+                    "backups). RECON-DG regenerates lockfiles with uv — make "
+                    "sure uv is installed and on PATH.\n" + str(exc)) from exc
+            if proc.returncode != 0:
+                self._rollback_apply()
+                raise WorkshopError(
+                    "`uv lock` failed, so the apply was rolled back: the "
+                    "manifest and lockfile were restored to their pre-apply "
+                    "state (.orig backups kept). The target versions may not "
+                    "be resolvable together — interdependent packages often "
+                    "need a batch apply.\n"
+                    + (proc.stderr or "").strip())
             lockregenerated = True
         else:
             lockregenerated = False
