@@ -18,6 +18,8 @@ POST API that runs the interactive demo flow on the server side:
                      otherwise a downloadable ZIP so the user chooses the
                      location). The original upload is never modified.
     POST /snapshot — current workshop session state (for button enabling)
+    POST /chat     — answer a free-text question about the current session
+                     (grounded session facts; optional model endpoint)
     POST /reset    — clear the session
 
 * It uses only the standard library (``http.server``) so it runs without any
@@ -445,6 +447,13 @@ class _ReportHandler(BaseHTTPRequestHandler):
                     })
             elif path == "/snapshot":
                 self._send_json(200, self.workshop.snapshot())
+            elif path == "/chat":
+                # Contextual session Q&A. The workshop attaches the grounded
+                # session facts (scan, findings, remediation, verification);
+                # the model endpoint (when configured and enabled) may only
+                # restate them, and any failure falls back to the deterministic
+                # facts. An empty question is a 400 state error.
+                self._send_json(200, self.workshop.chat(body.get("message")))
             elif path == "/reset":
                 self.workshop.reset()
                 self._send_json(200, {"status": "reset"})

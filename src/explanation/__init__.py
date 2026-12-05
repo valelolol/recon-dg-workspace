@@ -46,6 +46,7 @@ from .local_model import (
     explain as explain_local,
     summarize as summarize_local,
 )
+from .chat import chat_answer
 
 __all__ = [
     "add_explanations",
@@ -56,6 +57,7 @@ __all__ = [
     "OpenAILocalClient",
     "LocalModelConfig",
     "LocalModelError",
+    "chat_answer",
     "chat_completions_url",
     "models_url",
     "parse_model_ids",

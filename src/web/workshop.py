@@ -63,6 +63,7 @@ from src.remediation import (
     pick_remediation,
     render_manifest_diff,
 )
+from src.web.osv_normalizer import severity_label
 
 
 class WorkshopError(Exception):
@@ -88,6 +89,10 @@ class WorkshopStateError(WorkshopError):
 # Limits for ZIP uploads (safety of the isolated working copy).
 _MAX_ZIP_ENTRIES = 10_000
 _MAX_ZIP_UNCOMPRESSED = 50 * 1024 * 1024  # 50 MB after extraction
+
+# Cap on the retained chat history (messages, not turns) for the contextual
+# session Q&A; the most recent exchanges are kept and reset() clears them.
+_CHAT_HISTORY_MAX_MESSAGES = 20
 
 
 def _decode_b64(text: Optional[str]) -> str:
@@ -211,6 +216,9 @@ class Workshop:
         self.project_name: str = ""
         # Human-readable step label for the dashboard (pollable via /progress).
         self.progress: str = ""
+        # Retained chat history for the contextual session Q&A (capped;
+        # cleared by reset()).
+        self.chat_history: list = []
 
     # ------------------------------------------------------------------
     # Upload
@@ -610,6 +618,7 @@ class Workshop:
         self.progress = ""
         self._scan_lockfile_hash = None
         self.remediation_history = None
+        self.chat_history = []
 
     # ------------------------------------------------------------------
     # Scan
@@ -772,6 +781,153 @@ class Workshop:
                       model_client=model_client)
         self.agent_report = agent.run()
         return self.agent_report
+
+    # ------------------------------------------------------------------
+    # Session Q&A chat (contextual questions over the session facts)
+    # ------------------------------------------------------------------
+    def _chat_context(self) -> dict:
+        """Build the grounded session facts for the chat answer (never invents).
+
+        Assembles everything the model may restate — the scan input, the
+        findings and their severity breakdown, the PHEI / systemic scores,
+        the remediation plan, the applied changes, and the verification
+        result — from the session's real state. Every key is optional; the
+        facts renderer omits what is missing instead of fabricating it.
+        """
+        from src.explanation import chat as _chat_module  # noqa: F401 (lazy)
+        ctx: dict = {
+            "project_name": self.project_name or "",
+            "scan_kind": self.scan_kind,
+            "has_scan": self.report is not None,
+            "agent_analyzed": self.agent_report is not None,
+        }
+        if self.report is None:
+            return ctx
+        report = self.report
+        ctx["source_path"] = report.get("scan_source") or report.get("source_path") or ""
+        ctx["findings_count"] = report.get("findings_count")
+        ctx["high_severity_count"] = report.get("high_severity_count")
+        findings = report.get("findings") or []
+        # Severity breakdown (reuse the normalizer's label mapping so the
+        # chat facts match the dashboard badges exactly).
+        breakdown: dict = {}
+        for f in findings:
+            if not isinstance(f, dict):
+                continue
+            score = f.get("severity_score")
+            if isinstance(score, (int, float)):
+                label = severity_label(float(score))
+            else:
+                label = "unknown"
+            breakdown[label] = breakdown.get(label, 0) + 1
+        if breakdown:
+            ctx["severity_breakdown"] = breakdown
+        # Distinct packages affected (a finding's package@version).
+        pkgs = set()
+        for f in findings:
+            if isinstance(f, dict) and f.get("package_name"):
+                pkgs.add(str(f["package_name"]))
+        if pkgs:
+            ctx["package_count"] = len(pkgs)
+        # Topology + risk scores (the phei / systemic_risk blocks carry
+        # status + score; a None score is rendered as unavailable).
+        topo = report.get("topology") or {}
+        if topo.get("status"):
+            ctx["topology_status"] = str(topo["status"])
+        for key in ("phei", "systemic_risk"):
+            block = report.get(key)
+            if isinstance(block, dict):
+                ctx[key] = {"score": block.get("score"),
+                            "status": block.get("status")}
+        # Highest-severity findings (up to 5, plain one-line summaries).
+        top: list = []
+        for f in findings[:5]:
+            if not isinstance(f, dict):
+                continue
+            sev = f.get("severity_score")
+            label = severity_label(float(sev)) if isinstance(sev, (int, float)) \
+                else "unknown"
+            top.append(
+                "%s@%s — %s (%s severity)%s" % (
+                    f.get("package_name", "?"), f.get("version", "?"),
+                    f.get("vulnerability_id", "?"), label,
+                    ("; fixed in " + ", ".join(f["fixed_versions"]))
+                    if f.get("fixed_versions") else ""))
+        if top:
+            ctx["top_findings"] = top
+        # Remediation plan (package-level proposals) — prefer the retained
+        # session history's baseline plan over an after-scan report's plan.
+        remediation = report.get("remediation") or {}
+        history = (self.remediation_history
+                   or remediation.get("history") or {})
+        plan = history.get("plan") or remediation.get("plan")
+        if isinstance(plan, dict):
+            pkg_items = []
+            for p in plan.get("packages") or []:
+                if not isinstance(p, dict):
+                    continue
+                target = p.get("target_version")
+                pkg_items.append(
+                    "%s: %s → %s (%d advisories)" % (
+                        p.get("package_name", "?"),
+                        p.get("installed_version", "?"),
+                        target if target else "no stable target",
+                        p.get("affected_count", 0)))
+            ctx["remediation_packages"] = pkg_items
+        # Applied changes (this session) + the latest verification result.
+        applied = history.get("applied") or []
+        if applied:
+            ctx["applied_changes"] = [
+                "%s: %s → %s (applied %s)" % (
+                    a.get("package_name", "?"),
+                    a.get("installed_version", "?"),
+                    a.get("target_version", "?"),
+                    a.get("applied_at", ""))
+                for a in applied if isinstance(a, dict)]
+        verification = history.get("verification") \
+            or remediation.get("verification")
+        if isinstance(verification, dict):
+            ctx["verification"] = {
+                "status": verification.get("status"),
+                "summary": verification.get("summary"),
+                "findings_before": verification.get("findings_before"),
+                "findings_after": verification.get("findings_after"),
+            }
+        return ctx
+
+    def chat(self, message: Optional[str]) -> dict:
+        """Answer a free-text question about the current session.
+
+        Grounded session facts (from :meth:`_chat_context`) are attached to
+        every model request; the model may only restate them. With model
+        answers disabled (``use_model=False``), no endpoint configured, or
+        any request failure, the deterministic grounded facts are returned
+        instead — chat never blocks and never fabricates. The exchange is
+        appended to the retained (capped) session history so follow-up
+        questions keep their context.
+        """
+        text = message.strip() if isinstance(message, str) else ""
+        if not text:
+            raise WorkshopStateError("a question is required")
+        # Lazy import mirrors the pipeline import in scan(): keeps the
+        # module import graph acyclic.
+        from src.explanation.chat import chat_answer
+        result = chat_answer(
+            text,
+            history=self.chat_history,
+            context=self._chat_context(),
+            model_enabled=self.use_model,
+        )
+        # Retain the exchange (capped): the most recent messages are the
+        # context window; old ones are dropped, never grown without bound.
+        self.chat_history.append({"role": "user", "content": text})
+        answer = result.get("answer") or ""
+        if answer:
+            self.chat_history.append({"role": "assistant",
+                                      "content": answer})
+        if len(self.chat_history) > _CHAT_HISTORY_MAX_MESSAGES:
+            self.chat_history = self.chat_history[-_CHAT_HISTORY_MAX_MESSAGES:]
+        return result
 
     # ------------------------------------------------------------------
     # Remediation
@@ -1191,6 +1347,7 @@ class Workshop:
         # the export name belong to the previous project and are cleared.
         self.remediation_history = None
         self.project_name = ""
+        self.chat_history = []
         # Remove the working copy (and, for a ZIP upload, the full extraction
         # root that contains it) and start a fresh one: the session is truly
         # blank (no leftover files in the isolated working copy).

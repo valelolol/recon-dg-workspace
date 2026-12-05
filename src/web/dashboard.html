@@ -143,6 +143,21 @@
   .next-action{margin-top:10px;padding:10px 12px;border:1px solid var(--edge);
     border-left:3px solid var(--accent);border-radius:8px;font-size:.85rem;
     color:var(--text)}
+  /* Session Q&A chat */
+  .chat-log{max-height:300px;overflow-y:auto;margin-top:8px;display:flex;
+    flex-direction:column;gap:8px}
+  .chat-log .placeholder{color:var(--muted);font-size:.85rem}
+  .chat-log .msg{border-radius:8px;padding:8px 10px;font-size:.88rem;
+    white-space:pre-wrap;word-break:break-word}
+  .chat-log .msg.user{background:#151c26;border:1px solid #2f4560;
+    align-self:flex-end;max-width:85%}
+  .chat-log .msg.assistant{background:#10151c;border:1px solid var(--edge);
+    align-self:flex-start;max-width:95%}
+  .chat-log .msg .src{color:var(--muted);font-size:.72rem;margin-top:6px;
+    border-top:1px solid var(--edge);padding-top:4px}
+  #chat-input{flex:1;min-width:220px;background:#10151c;border:1px solid var(--edge);
+    color:var(--text);border-radius:6px;padding:6px 8px;font-size:.85rem;
+    font-family:inherit}
 </style>
 </head>
 <body>
@@ -182,6 +197,19 @@
           the lockfile (uv.lock) is required for the scan; the manifest
           (pyproject.toml) is required to apply remediation.</p>
       </details>
+    </section>
+
+    <section class="session" id="chat-panel">
+      <div class="head">
+        <span class="k">Session Q&amp;A</span>
+        <span class="note" id="chat-status">Ask about the current session.</span>
+      </div>
+      <div class="chat-log" id="chat-log"></div>
+      <div class="upload-row">
+        <input type="text" id="chat-input" maxlength="2000"
+          placeholder="e.g. Which packages are highest risk? What would remediation change?">
+        <button class="act" id="chat-send">Ask</button>
+      </div>
     </section>
 
     <div class="section" id="summary"></div>
@@ -1294,11 +1322,93 @@ document.getElementById('reset') && document.getElementById('reset').addEventLis
     document.getElementById('upload-status').textContent='';
     clearUploadNotes();
     showNextAction('');
+    // The session Q&A transcript belongs to the cleared session.
+    chatMessages.length=0; renderChat();
+    const ci=document.getElementById('chat-input'); if(ci) ci.value='';
+    const cs=document.getElementById('chat-status'); if(cs) cs.textContent='Ask about the current session.';
     render();
   }catch(e){
     document.getElementById('upload-status').textContent='reset failed: '+e.message;
   }
 });
+
+// ---- Session Q&A chat ----
+// Every answer is grounded in the session's real facts (the server assembles
+// them; the model may only restate them). No message is ever shown as a model
+// answer unless the server says used_llm is true for that response.
+const chatMessages=[];   // {role:'user'|'assistant', content, used_llm, model, error}
+function renderChat(){
+  const log=document.getElementById('chat-log');
+  if(!log) return;
+  log.innerHTML='';
+  if(!chatMessages.length){
+    const ph=document.createElement('div');
+    ph.className='placeholder';
+    ph.textContent="Ask about this session: what was scanned, the findings, "+
+      "the risk scores, the remediation plan, or the verification result. "+
+      "Answers are grounded in the session's real data only.";
+    log.appendChild(ph);
+    return;
+  }
+  for(const m of chatMessages){
+    const box=document.createElement('div');
+    box.className='msg '+m.role;
+    box.textContent=m.content;
+    if(m.role==='assistant'){
+      const src=document.createElement('div');
+      src.className='src';
+      if(m.error) src.textContent='model failed: '+m.error;
+      else if(m.used_llm) src.textContent='answered by model: '+(m.model||'endpoint');
+      else src.textContent='grounded session facts (no model answer)';
+      box.appendChild(src);
+    }
+    log.appendChild(box);
+  }
+  log.scrollTop=log.scrollHeight;
+}
+async function sendChat(){
+  const input=document.getElementById('chat-input');
+  const btn=document.getElementById('chat-send');
+  const status=document.getElementById('chat-status');
+  const text=(input.value||'').trim();
+  if(!text){ status.textContent='Type a question first.'; return; }
+  input.value='';
+  btn.disabled=true;
+  status.textContent='Asking…';
+  chatMessages.push({role:'user', content:text});
+  renderChat();
+  try{
+    const res=await post('/chat',{message:text});
+    chatMessages.push({role:'assistant', content:res.answer||'',
+      used_llm:!!res.used_llm, model:res.model||'', error:res.error||''});
+    status.textContent=res.used_llm
+      ? 'Answered by the model (grounded in session facts).'
+      : 'Answered from grounded session facts (no model answer).';
+  }catch(e){
+    chatMessages.push({role:'assistant',
+      content:'The question could not be answered: '+e.message, error:''});
+    status.textContent='chat failed: '+e.message;
+  }finally{
+    btn.disabled=false;
+    renderChat();
+    input.focus();
+  }
+}
+document.getElementById('chat-send') && document.getElementById('chat-send')
+  .addEventListener('click', sendChat);
+document.getElementById('chat-input') && document.getElementById('chat-input')
+  .addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); sendChat(); } });
+function updateChatStatus(){
+  const st=document.getElementById('chat-status');
+  if(!st) return;
+  if(modelConfig && modelConfig.model_active){
+    st.textContent='Model endpoint active — answers may be model-generated and grounded in session facts.';
+  }else{
+    st.textContent='No model answer — grounded session facts only (configure an endpoint in Settings).';
+  }
+}
+renderChat();
+updateChatStatus();
 
 // Give the startup fetches a timeout so a slow or not-yet-ready server shows a
 // visible error (and renders the UI) instead of leaving the page stuck on
@@ -1330,8 +1440,8 @@ fetchWithTimeout('/snapshot',{method:'POST',headers:{'Content-Type':'application
 // back to deterministic text.
 fetchWithTimeout('/model', null, 10000)
   .then(r=>{if(!r.ok)throw new Error('status '+r.status);return r.json();})
-  .then(j=>{modelConfig=j; renderAgent(); renderSettings();})
-  .catch(()=>{ modelConfig=null; renderAgent(); renderSettings(); });
+  .then(j=>{modelConfig=j; renderAgent(); renderSettings(); updateChatStatus();})
+  .catch(()=>{ modelConfig=null; renderAgent(); renderSettings(); updateChatStatus(); });
 </script>
 </body>
 </html>
