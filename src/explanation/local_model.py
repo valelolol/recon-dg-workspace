@@ -46,6 +46,21 @@ from typing import Any, Callable, Dict, List, Optional, cast
 
 from src.explanation.deterministic import explain_finding as _deterministic_single
 
+# ---------------------------------------------------------------------------
+# Completion-budget floor
+# ---------------------------------------------------------------------------
+# Reasoning-capable backends (llama.cpp servers with a thinking template,
+# OpenAI-style reasoning models) spend part of the token budget on
+# chain-of-thought before any content is emitted. A budget that is too small
+# yields a completion truncated mid-sentence (``finish_reason="length"``) —
+# or entirely empty when the reasoning consumes everything — which silently
+# degrades the explanation layer to deterministic text. Empirically,
+# qwen4-35b truncates at ``max_tokens=256`` (68 chars of content, 949 chars
+# of reasoning) and completes cleanly at 700 (``finish_reason="stop"``), so
+# every model call floors its budget at this value; a larger configured
+# budget is preserved, never lowered.
+_MIN_COMPLETION_TOKENS = 700
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -75,7 +90,16 @@ class LocalModelConfig:
     temperature: float = 0.0
     top_p: float = 1.0
     max_tokens: Optional[int] = None
-    timeout_s: float = 10.0
+    # Local model endpoints (llama.cpp / llama-swap) can spend a long time
+    # cold-starting a model before the first token, and a bounded
+    # ``max_tokens`` generation on a remote host adds more. A short timeout
+    # would silently discard a perfectly good (slow) answer and fall back to
+    # deterministic text. The default is generous; tests and callers that
+    # want a short timeout pass ``timeout_s`` explicitly. Precedence: an
+    # explicit ``timeout_s`` argument wins; otherwise the
+    # ``OPENAI_TIMEOUT_S`` environment variable (when it parses to a
+    # positive number) overrides the 120 s default.
+    timeout_s: Optional[float] = None
     # Hard cap on the number of requests this client will issue per invocation.
     max_calls: Optional[int] = None  # None -> one per finding
 
@@ -88,6 +112,21 @@ class LocalModelConfig:
             self.model = os.environ.get("OPENAI_MODEL") or "gpt-3.5-turbo"
         if self.max_tokens is None:
             self.max_tokens = int(os.environ.get("OPENAI_MAX_TOKENS") or "256")
+        # Timeout precedence: explicit argument > OPENAI_TIMEOUT_S env (when
+        # it parses to a positive number) > the 120 s cold-start-safe default.
+        # A malformed or non-positive override never breaks the client; it
+        # simply falls back to the default.
+        if self.timeout_s is None:
+            env_timeout = os.environ.get("OPENAI_TIMEOUT_S")
+            if env_timeout:
+                try:
+                    env_value = float(env_timeout)
+                except ValueError:
+                    env_value = None  # malformed override: keep the default
+                if env_value is not None and env_value > 0.0:
+                    self.timeout_s = env_value
+            if self.timeout_s is None:
+                self.timeout_s = 120.0
         self.timeout_s = max(0.0, float(self.timeout_s))
         self.max_tokens = max(1, int(self.max_tokens))
 
@@ -222,7 +261,9 @@ def _chat_completions_request(
     temperature: float = 0.0,
     top_p: float = 1.0,
     max_tokens: int = 256,
-    timeout_s: float = 10.0,
+    # Default matches LocalModelConfig.timeout_s (120 s) so a direct call
+    # without an explicit timeout behaves the same as a config-built one.
+    timeout_s: float = 120.0,
     transport: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
     """Build and issue a single /v1/chat/completions request.
@@ -506,7 +547,8 @@ class OpenAILocalClient:
                 model=cast(str, self.config.model),
                 messages=messages,
                 temperature=self.config.temperature, top_p=self.config.top_p,
-                max_tokens=max_tokens, timeout_s=self.config.timeout_s,
+                max_tokens=max_tokens,
+                timeout_s=cast(float, self.config.timeout_s),
                 transport=self._transport,
             )
             return _extract_completion(payload)
@@ -526,7 +568,12 @@ class OpenAILocalClient:
             model=cast(str, cfg.model),
             messages=messages,
             temperature=cfg.temperature, top_p=cfg.top_p,
-            max_tokens=cast(int, cfg.max_tokens), timeout_s=cfg.timeout_s,
+            # Floored for reasoning models: a small budget can be consumed
+            # entirely by chain-of-thought, truncating (or emptying) the
+            # explanation before any content is emitted. See
+            # _MIN_COMPLETION_TOKENS.
+            max_tokens=max(int(cfg.max_tokens or 0), _MIN_COMPLETION_TOKENS),
+            timeout_s=cast(float, cfg.timeout_s),
             transport=self._transport,
         )
         return _extract_completion(payload)

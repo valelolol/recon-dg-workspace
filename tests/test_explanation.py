@@ -609,3 +609,84 @@ def test_fetch_models_normalizes_base_url_and_auth_header():
     result = fetch_models("http://127.0.0.1:8999", "", transport=transport)
     assert result["connected"] is True
     assert captured["auth"] == "Bearer "
+
+
+# ---------------------------------------------------------------------------
+# Request timeout: cold-start-safe default + OPENAI_TIMEOUT_S override.
+# A 10 s default made a cold-loading local model (llama.cpp mmap-loading a
+# multi-GB GGUF on first request) look "off" even though the endpoint works;
+# the default is now 120 s and tunable per deployment via the environment.
+# ---------------------------------------------------------------------------
+def test_local_model_config_default_timeout_is_cold_start_safe():
+    """The default request timeout must accommodate a cold-starting local model."""
+    assert LocalModelConfig().timeout_s == 120.0
+
+
+def test_openai_timeout_s_env_overrides_default(monkeypatch):
+    monkeypatch.setenv("OPENAI_TIMEOUT_S", "45")
+    assert LocalModelConfig().timeout_s == 45.0
+
+
+@pytest.mark.parametrize("bad", ["abc", "0", "-5", ""])
+def test_openai_timeout_s_invalid_env_keeps_default(monkeypatch, bad):
+    """Unparseable or non-positive overrides must not break the client."""
+    monkeypatch.setenv("OPENAI_TIMEOUT_S", bad)
+    assert LocalModelConfig().timeout_s == 120.0
+
+
+def test_explicit_timeout_s_beats_env(monkeypatch):
+    """An explicit constructor argument wins over the environment (test seam)."""
+    monkeypatch.setenv("OPENAI_TIMEOUT_S", "45")
+    assert LocalModelConfig(timeout_s=30).timeout_s == 30.0
+
+
+# ---------------------------------------------------------------------------
+# Completion-budget floor: reasoning models can spend the whole token budget
+# on chain-of-thought before emitting any content. Reproduced empirically
+# against qwen4-35b (llama-swap, 2026-12-05): with max_tokens=256 the
+# per-finding explanation was truncated mid-sentence (finish_reason="length",
+# 68 chars of content vs 949 chars of reasoning); at 700 it completed
+# (finish_reason="stop"). _one_call must never send less than the floor, and
+# a larger explicit budget must be preserved (never lowered).
+# ---------------------------------------------------------------------------
+def test_one_call_floors_default_max_tokens_for_reasoning_models():
+    """The default budget (256) truncates reasoning-model explanations.
+
+    The request payload sent by the explanation path must carry at least the
+    shared completion-budget floor, and the model answer must still be used.
+    """
+    captured = {}
+    inner = _make_transport(200, _good_body("A model explanation."))
+
+    def transport(req):
+        captured["payload"] = json.loads(req.data)
+        return inner(req)
+
+    cfg = LocalModelConfig(base_url="http://127.0.0.1:8999", api_key="sk-test")
+    client = OpenAILocalClient(cfg, transport=transport)
+    entries = client.explain([_finding()])
+    assert captured["payload"]["max_tokens"] >= _local_model._MIN_COMPLETION_TOKENS
+    assert entries[0]["source"] == "model"
+    assert entries[0]["text"] == "A model explanation."
+
+
+def test_one_call_preserves_larger_explicit_max_tokens():
+    """A configured budget above the floor is preserved, never lowered."""
+    captured = {}
+    inner = _make_transport(200, _good_body("ok"))
+
+    def transport(req):
+        captured["payload"] = json.loads(req.data)
+        return inner(req)
+
+    cfg = LocalModelConfig(base_url="http://127.0.0.1:8999", api_key="sk-test",
+                           max_tokens=2048)
+    client = OpenAILocalClient(cfg, transport=transport)
+    client.explain([_finding()])
+    assert captured["payload"]["max_tokens"] == 2048
+
+
+def test_chat_min_max_tokens_shares_the_completion_floor():
+    """The chat path and the explanation path share one floor constant."""
+    from src.explanation.chat import _CHAT_MIN_MAX_TOKENS
+    assert _CHAT_MIN_MAX_TOKENS == _local_model._MIN_COMPLETION_TOKENS

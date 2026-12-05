@@ -28,9 +28,10 @@ Safety invariants (the explanation layer's rules, applied to chat):
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from src.explanation.local_model import (
+    _MIN_COMPLETION_TOKENS,
     LocalModelConfig,
     _chat_completions_request,
     _extract_completion,
@@ -40,8 +41,10 @@ from src.explanation.local_model import (
 _HISTORY_MAX_MESSAGES = 12
 
 # Chat answers need more room than a two-sentence finding explanation; never
-# lower the configured budget below this for the chat call.
-_CHAT_MIN_MAX_TOKENS = 700
+# lower the configured budget below this for the chat call. Shares the
+# explanation layer's completion-budget floor (src.explanation.local_model)
+# so reasoning-model truncation cannot reappear on either path.
+_CHAT_MIN_MAX_TOKENS = _MIN_COMPLETION_TOKENS
 
 _CHAT_SYSTEM_PROMPT = (
     "You are RECON-DG's session assistant. You answer the user's questions "
@@ -272,7 +275,7 @@ def chat_answer(
             model=cfg.model or "gpt-3.5-turbo",
             messages=messages,
             temperature=cfg.temperature, top_p=cfg.top_p,
-            max_tokens=max_tokens, timeout_s=cfg.timeout_s,
+            max_tokens=max_tokens, timeout_s=cast(float, cfg.timeout_s),
             transport=transport,
         )
         answer = _extract_completion(payload)
