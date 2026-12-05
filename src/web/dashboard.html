@@ -882,7 +882,7 @@ function modelNoteText(){
     return 'Model endpoint: active ('+(modelConfig.base_url||'endpoint')+' · '+(modelConfig.model||'model')+'). The model supplies explanations, with a deterministic fallback per finding.';
   }
   if(modelConfig.use_model){
-    return 'Model endpoint: requested but not configured. Set the endpoint URL and API key in the Settings tab (or uncheck "Use local model"). Explanations use the deterministic fallback.';
+    return 'Model endpoint: requested but not configured. Set the endpoint URL in the Settings tab (the API key is optional for local endpoints; or uncheck "Use local model"). Explanations use the deterministic fallback.';
   }
   return 'Model endpoint: not enabled (deterministic, scanner-grounded explanations). Enable a local model from the Settings tab.';
 }
@@ -907,7 +907,7 @@ function renderSettings(){
   const keyInput=textEl('input',null,'');
   keyInput.setAttribute('type','password');
   keyInput.setAttribute('class','settings-input');
-  keyInput.setAttribute('placeholder','your API key');
+  keyInput.setAttribute('placeholder','your API key (optional)');
   row('API key', keyInput);
   // Model selection: a dropdown populated from the endpoint's /v1/models list
   // (fetched server-side with the API key). This replaces the manual model-name

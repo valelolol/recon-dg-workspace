@@ -761,7 +761,8 @@ class Workshop:
 
         Uses the grounded deterministic investigation policy (the sequence of
         tool calls is never invented by the model).  When the model endpoint is
-        configured (``use_model`` and OPENAI_BASE_URL/OPENAI_API_KEY set), the
+        configured (``use_model`` and OPENAI_BASE_URL set; the API key is
+        optional), the
         model writes the plain-language *narrative* from grounded facts only;
         otherwise the deterministic narrative is used.  The report carries
         ``narrative_source`` (``"model"`` / ``"deterministic"``) and
@@ -771,8 +772,9 @@ class Workshop:
             raise WorkshopStateError("no scan yet; upload a lockfile and scan first")
         # Build the model client at call time so runtime setting changes (via
         # the in-app settings screen / POST /settings) are picked up. The
-        # client reads OPENAI_BASE_URL/OPENAI_API_KEY/OPENAI_MODEL from the
-        # environment; when unset it is simply not configured (deterministic).
+        # client reads OPENAI_BASE_URL/OPENAI_MODEL from the environment (the
+        # API key is optional); when the endpoint is unset it is simply not
+        # configured (deterministic).
         model_client = None
         if self.use_model:
             from src.explanation.local_model import OpenAILocalClient

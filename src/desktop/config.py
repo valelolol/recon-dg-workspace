@@ -11,8 +11,9 @@ Default config:
     }
 
 The model settings point at an OpenAI-compatible endpoint (e.g. a local
-llama.cpp / llama-swap server). When ``enabled`` is true and both ``base_url``
-and ``api_key`` are set, the app starts the dashboard with the model backend
+llama.cpp / llama-swap server). When ``enabled`` is true and ``base_url``
+is set (``api_key`` is optional — local endpoints commonly require no
+authentication), the app starts the dashboard with the model backend
 active; otherwise the grounded deterministic explanations are used. No model
 is bundled.
 """
@@ -95,9 +96,13 @@ def apply_model_env(cfg: dict) -> None:
     model = cfg.get("model") or {}
     base_url = str(model.get("base_url") or "").strip()
     api_key = str(model.get("api_key") or "").strip()
-    if model.get("enabled") and base_url and api_key:
+    if model.get("enabled") and base_url:
         os.environ["OPENAI_BASE_URL"] = base_url
-        os.environ["OPENAI_API_KEY"] = api_key
+        if api_key:
+            os.environ["OPENAI_API_KEY"] = api_key
+        else:
+            # No key configured: clear any stale one (it is optional).
+            os.environ.pop("OPENAI_API_KEY", None)
     else:
         os.environ.pop("OPENAI_BASE_URL", None)
         os.environ.pop("OPENAI_API_KEY", None)

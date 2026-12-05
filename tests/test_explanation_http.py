@@ -15,7 +15,8 @@ These tests verify item 1 of the task:
   * a 200 with a valid completion -> ``source='model'``;
   * non-2xx / malformed / empty body -> per-finding deterministic fallback
     (and the request still went out, so the failure is in the response);
-  * no base_url / no api_key -> *zero* requests issued (immediate fallback);
+  * no base_url -> *zero* requests issued (immediate fallback); the api_key
+    is OPTIONAL — an unauthenticated local endpoint needs no key;
   * the ``max_calls`` cap bounds the number of real requests.
 """
 from __future__ import annotations
@@ -190,19 +191,24 @@ def test_real_request_malformed_body_falls_back() -> None:
             not srv.requests[0]["json"].get("choices")
 
 
-def test_real_request_no_configured_endpoint_issues_no_request() -> None:
-    """No base_url/key -> immediate deterministic fallback, zero requests (no urllib call)."""
-    srv = _CompletionsServer()
+def test_real_request_empty_api_key_still_used_and_failure_falls_back() -> None:
+    """An empty api_key no longer disables the model (local endpoints need no key).
+
+    base_url set + api_key empty -> configured -> the request IS issued; a failing
+    endpoint (500) then yields a clear deterministic fallback.
+    base_url empty -> unconfigured -> zero requests, even with a key present.
+    """
+    srv = _CompletionsServer()  # default: 500 {"error": "no model"}
     srv.start()
     try:
-        # base_url set, api_key empty -> not configured -> no request.
+        # base_url set, api_key empty -> configured -> request issued anyway.
         cfg = _cfg(base_url=f"http://127.0.0.1:{srv.port}", api_key="")
         assert _client(cfg).explain([_make_finding(0)])[0]["source"] == "deterministic"
-        assert len(srv.requests) == 0
-        # base_url empty -> also no request.
-        cfg = _cfg(base_url="", api_key="sk-LOOPBACK-TEST")
+        assert len(srv.requests) == 1
+        # base_url empty -> unconfigured -> no further requests, even with a key set.
+        cfg = _cfg(base_url="", api_key="sk-secret")
         assert _client(cfg).explain([_make_finding(0)])[0]["source"] == "deterministic"
-        assert len(srv.requests) == 0
+        assert len(srv.requests) == 1  # still only the one above
     finally:
         srv.stop()
 

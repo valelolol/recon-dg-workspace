@@ -39,7 +39,8 @@ POST API that runs the interactive demo flow on the server side:
 * It binds to ``127.0.0.1`` by default (the local endpoint is not exposed to
   the network).  A host/port can be overridden on the command line.
 * The ``--model`` flag defaults to **OFF** (deterministic only).  When **ON**
-  and both ``OPENAI_BASE_URL`` and ``OPENAI_API_KEY`` are set, per-finding
+  and ``OPENAI_BASE_URL`` is set (the API key is optional — local endpoints
+  commonly require no authentication), per-finding
   data (package name, version, advisory ID, severity, affected range, fixed
   versions, recommended action) is transmitted to the configured endpoint over
   the transport in ``OPENAI_BASE_URL`` (unencrypted HTTP or HTTPS) along with
@@ -170,7 +171,8 @@ def _apply_model_settings(base_url: Optional[str], model: Optional[str],
         "model": os.environ.get("OPENAI_MODEL", ""),
         "base_url_set": base_url_set,
         "api_key_set": api_key_set,
-        "model_active": bool(use_model) and base_url_set and api_key_set,
+        # The API key is optional: only the endpoint URL gates activation.
+        "model_active": bool(use_model) and base_url_set,
     }
 
 
@@ -273,8 +275,8 @@ def _prepare_report(report_path: str, use_model: bool) -> Dict[str, Any]:
     if not isinstance(report, dict):
         report = {"findings": [], "findings_count": 0, "high_severity_count": 0}
 
-    # Add the explanation layer.  When use_model is True and a model endpoint/key
-    # are configured, the local-model client is used (per-finding deterministic
+    # Add the explanation layer.  When use_model is True and a model endpoint
+    # is configured, the local-model client is used (per-finding deterministic
     # fallback on any failure); otherwise the grounded deterministic text is
     # used directly.  add_explanations is additive and never modifies existing
     # fields.
@@ -505,7 +507,8 @@ def _build_server(host: str, port: int, report_path: str, use_model: bool,
     # Model endpoint status. The base URL and model name are shown (they are
     # user-provided, not secrets); the API key is never echoed to the client.
     # "model_active" is the condition under which the explanation layer actually
-    # uses the local model: use_model AND both credentials present.
+    # uses the local model: use_model AND an endpoint URL present (the API key
+    # is optional — empty for unauthenticated local endpoints).
     base_url = os.environ.get("OPENAI_BASE_URL", "")
     model = os.environ.get("OPENAI_MODEL", "")
     base_url_set = bool(base_url)
@@ -520,7 +523,7 @@ def _build_server(host: str, port: int, report_path: str, use_model: bool,
         "model": model,
         "base_url_set": base_url_set,
         "api_key_set": api_key_set,
-        "model_active": use_model and base_url_set and api_key_set,
+        "model_active": use_model and base_url_set,
     }
     return ThreadingHTTPServer((host, port), _ReportHandler)
 
@@ -537,7 +540,8 @@ def main(argv: Optional[list] = None) -> int:
         help="OFF (default) forces grounded deterministic text. "
              "ON enables the optional local-model explanation backend "
              "(falls back to deterministic per finding). "
-             "When ON and OPENAI_BASE_URL/OpenAI_API_KEY are configured, "
+             "When ON and OPENAI_BASE_URL is configured (the API key is "
+             "optional), "
              "each finding's package name, version, advisory ID, severity, "
              "affected range, fixed versions, and recommended action are "
              "sent to the configured endpoint (HTTP or HTTPS) along with "

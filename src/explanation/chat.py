@@ -214,7 +214,7 @@ def chat_answer(
 
     * ``used_llm`` is True only when the configured endpoint returned a
       non-empty completion for this question.
-    * When model answers are disabled, no endpoint/key is configured, or the
+    * When model answers are disabled, no endpoint is configured, or the
       request fails (network, timeout, non-2xx, malformed body, empty
       completion), ``answer`` is a useful deterministic message that still
       carries the grounded session facts, and ``error`` (when there was a
@@ -225,7 +225,10 @@ def chat_answer(
     """
     message = message.strip() if isinstance(message, str) else ""
     cfg = config if config is not None else LocalModelConfig()
-    endpoint_configured = bool(cfg.base_url and cfg.api_key)
+    # The API key is optional: only the endpoint URL gates configuration
+    # (unauthenticated local endpoints are common).  An empty key is sent
+    # as an empty Bearer token.
+    endpoint_configured = bool(cfg.base_url)
     model_name = cfg.model if endpoint_configured else ""
 
     if not message:
@@ -249,8 +252,8 @@ def chat_answer(
         return {
             "answer": "No model endpoint is configured, so free-text answers "
                       "are unavailable. Configure an endpoint (Settings tab: "
-                      "endpoint URL + API key) to ask questions. The "
-                      "deterministic session facts are:\n\n" + facts,
+                      "endpoint URL; the API key is optional) to ask "
+                      "questions. The deterministic session facts are:\n\n" + facts,
             "used_llm": False, "model": model_name, "error": "",
         }
 

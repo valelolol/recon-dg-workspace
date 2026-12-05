@@ -16,7 +16,7 @@ Safety invariants (these match the project's rules for the AI layer):
   verification block, the PHEI risk, or any severity value.
 * **Deterministic fallback is guaranteed.** On *any* per-finding failure — a
   network error, a timeout, a non-2xx status, a malformed body, an empty or
-  non-string completion, or an API key/base URL not being set — that finding
+  non-string completion, or a base URL not being set — that finding
   falls back to the grounded deterministic explanation.  A missing/broken
   backend therefore never blocks or corrupts the report; it only loses the
   "model" label on that finding.
@@ -56,7 +56,9 @@ class LocalModelConfig:
 
     Defaults are chosen to be *safe on a machine with no local model running*:
     if ``base_url`` is unset, no request is ever issued (immediate deterministic
-    fallback).  ``api_key`` defaults to the ``OPENAI_API_KEY`` env var so that
+    fallback).  ``api_key`` is OPTIONAL — local endpoints (llama.cpp server,
+    Ollama's OpenAI shim, LM Studio defaults) commonly require no
+    authentication — and defaults to the ``OPENAI_API_KEY`` env var so that
     secrets live only in the environment.
 
     ``model`` and ``max_tokens`` fall back to the ``OPENAI_MODEL`` and
@@ -424,7 +426,7 @@ class OpenAILocalClient:
         Each result is a dict ``{"text": str, "source": "model"|"deterministic"}``.
         ``source`` is ``"model"`` only when that specific finding was answered
         by the local model and the answer is non-empty; every other failure
-        path (including the base case of no configured endpoint/key) yields
+        path (including the base case of no configured endpoint) yields
         ``"deterministic"`` with the grounded deterministic text.  The returned
         list is always aligned one-to-one with ``findings``.
         """
@@ -443,9 +445,11 @@ class OpenAILocalClient:
             return _deterministic_single(f, item)
 
         cfg = self.config
-        # No configured base_url OR no API key -> no request is ever issued;
-        # return the grounded deterministic explanations immediately.
-        if not cfg.base_url or not cfg.api_key:
+        # No configured base_url -> no request is ever issued; return the
+        # grounded deterministic explanations immediately.  The API key is
+        # OPTIONAL: an empty key is sent as an empty Bearer token, which
+        # unauthenticated local endpoints accept.
+        if not cfg.base_url:
             return [{"text": det_for(i), "source": "deterministic"} for i in range(len(findings))]
 
         calls = 0
@@ -472,14 +476,18 @@ class OpenAILocalClient:
         return out
 
     def is_configured(self) -> bool:
-        """True when an endpoint AND an API key are set (a request is possible)."""
-        return bool(self.config.base_url and self.config.api_key)
+        """True when an endpoint URL is set (a request is possible).
+
+        The API key is optional: unauthenticated local endpoints are common,
+        so only ``base_url`` gates configuration.
+        """
+        return bool(self.config.base_url)
 
     def summarize(self, facts: Dict[str, Any]) -> str:
         """Generate a grounded analyst summary from ``facts``.
 
         Returns the model's plain-text summary, or ``""`` on *any* failure
-        (no configured endpoint/key, network error, timeout, non-2xx, bad
+        (no configured endpoint, network error, timeout, non-2xx, bad
         body, empty completion). Callers treat ``""`` as "use the
         deterministic summary" — a broken backend never blocks the agent.
         """
@@ -543,7 +551,7 @@ def summarize(facts: Dict[str, Any],
     """Grounded analyst summary via the local endpoint (``""`` on any failure).
 
     See :meth:`OpenAILocalClient.summarize`. Returns an empty string when the
-    endpoint/key is not configured or the request fails, so callers fall back
+    endpoint is not configured or the request fails, so callers fall back
     to the deterministic summary.
     """
     return OpenAILocalClient(config=config, transport=transport).summarize(facts)

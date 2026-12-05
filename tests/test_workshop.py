@@ -1822,8 +1822,9 @@ class WorkshopModelConfigTests(unittest.TestCase):
     """The /model endpoint exposes the model-endpoint configuration. The endpoint
     URL and model name are returned so the dashboard can show the configured
     endpoint, but the API key is never echoed to the client. ``model_active`` is
-    true only when the local model is enabled and both an endpoint URL and an
-    API key are configured."""
+    true when the local model is enabled and an endpoint URL is configured; the
+    API key is OPTIONAL (unauthenticated local endpoints such as a llama.cpp
+    server are the common case)."""
 
     def _serve_with_env(self, use_model, env):
         from src.web.server import _build_server
@@ -1858,10 +1859,10 @@ class WorkshopModelConfigTests(unittest.TestCase):
         finally:
             self._stop(server, loop)
 
-    def test_model_active_requires_flag_and_credentials(self):
+    def test_model_active_requires_flag_and_endpoint_key_is_optional(self):
         secret = "top-secret"
         endpoint = "http://127.0.0.1:9999"
-        # Flag ON but no credentials -> not active.
+        # Flag ON but no endpoint -> not active.
         server, loop = self._serve_with_env(True, {})
         try:
             status, body = self._get_json(server, "/model")
@@ -1872,7 +1873,7 @@ class WorkshopModelConfigTests(unittest.TestCase):
             self.assertEqual(body["base_url"], "")
         finally:
             self._stop(server, loop)
-        # Credentials but flag OFF -> not active.
+        # Endpoint but flag OFF -> not active.
         server, loop = self._serve_with_env(
             False, {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": secret})
         try:
@@ -1882,8 +1883,8 @@ class WorkshopModelConfigTests(unittest.TestCase):
             self.assertTrue(body["api_key_set"])
         finally:
             self._stop(server, loop)
-        # Flag ON + credentials -> active. The endpoint URL is returned so the
-        # UI can show "Model endpoint: ...", but the API key is never echoed.
+        # Flag ON + endpoint + key -> active. The endpoint URL is returned so
+        # the UI can show "Model endpoint: ...", but the API key is never echoed.
         server, loop = self._serve_with_env(
             True, {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": secret})
         try:
@@ -1894,6 +1895,19 @@ class WorkshopModelConfigTests(unittest.TestCase):
             self.assertEqual(body["base_url"], endpoint)
             text = json.dumps(body)
             self.assertNotIn(secret, text)
+        finally:
+            self._stop(server, loop)
+        # Regression (Settings showed "Model active: no" with an endpoint set):
+        # flag ON + endpoint WITHOUT a key -> still active. Unauthenticated
+        # local endpoints (llama.cpp server, llama-swap) need no API key.
+        server, loop = self._serve_with_env(
+            True, {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": ""})
+        try:
+            status, body = self._get_json(server, "/model")
+            self.assertTrue(body["model_active"])
+            self.assertTrue(body["base_url_set"])
+            self.assertFalse(body["api_key_set"])
+            self.assertEqual(body["base_url"], endpoint)
         finally:
             self._stop(server, loop)
 
@@ -2103,6 +2117,92 @@ class DashboardHtmlTests(unittest.TestCase):
         self.assertIn("statusEl.classList.add('error')", self.html)
         self.assertIn(
             "statusEl.textContent='scan failed: '+e.message;", self.html)
+
+
+class WorkshopModelBackendTests(unittest.TestCase):
+    """The saved model configuration drives real completions: with only an
+    endpoint URL + model set (no API key — the common local-endpoint case),
+    the scan's explanation layer and the agent narrative both issue real
+    /v1/chat/completions requests; when the endpoint fails, every layer falls
+    back to the clear deterministic output."""
+
+    NARRATIVE = "Grounded model narrative: one high-severity finding."
+
+    def _run_with_endpoint(self, status, body):
+        """Run upload -> scan -> analyze against a loopback OpenAI-compatible
+        endpoint configured ONLY via environment (no API key). Returns
+        ``(agent_report, recorded_requests)``."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        recorded = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length)
+                recorded.append({"path": self.path,
+                                 "headers": dict(self.headers),
+                                 "json": json.loads(raw.decode("utf-8"))})
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        loop = threading.Thread(target=srv.serve_forever, daemon=True)
+        loop.start()
+        try:
+            env = {"OPENAI_BASE_URL":
+                   "http://127.0.0.1:%d" % srv.socket.getsockname()[1],
+                   "OPENAI_MODEL": "qwen4-35b",
+                   "OPENAI_API_KEY": ""}
+            with mock.patch.dict(os.environ, env, clear=False):
+                w = Workshop(use_model=True)
+                w.upload("uv.lock", b64(LOCKFILE_TEXT))
+                with mock.patch("src.pipeline.run_osv_scanner",
+                                return_value=OSV_JSON):
+                    w.scan()
+                report = w.analyze()
+            return report, recorded
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            loop.join(timeout=5)
+
+    def test_configured_endpoint_model_used_without_api_key(self):
+        body = json.dumps({"choices": [{"message": {"role": "assistant",
+                          "content": self.NARRATIVE}}]}).encode("utf-8")
+        report, recorded = self._run_with_endpoint(200, body)
+        # Real completion requests were issued to the configured endpoint...
+        self.assertGreaterEqual(len(recorded), 1)
+        for entry in recorded:
+            self.assertEqual(entry["path"], "/v1/chat/completions")
+            # ...with the model selected in Settings...
+            self.assertEqual(entry["json"]["model"], "qwen4-35b")
+            # ...and without an API key (empty bearer, which unauthenticated
+            # local endpoints accept).
+            self.assertEqual(entry["headers"].get("Authorization"), "Bearer ")
+        # The agent narrative came from the model and is labelled as such.
+        self.assertEqual(report["narrative_source"], "model")
+        self.assertEqual(report["narrative"], self.NARRATIVE)
+        self.assertTrue(report["model_active"])
+
+    def test_failing_endpoint_yields_clear_deterministic_fallback(self):
+        report, recorded = self._run_with_endpoint(
+            500, b'{"error": "model not loaded"}')
+        # The endpoint was actually tried (real requests, not a silent skip)...
+        self.assertGreaterEqual(len(recorded), 1)
+        for entry in recorded:
+            self.assertEqual(entry["path"], "/v1/chat/completions")
+        # ...and the narrative fell back to the grounded deterministic summary.
+        self.assertEqual(report["narrative_source"], "deterministic")
+        self.assertIn("RECON-DG investigation summary", report["narrative"])
+        # The endpoint is still configured — the failure is runtime, not config.
+        self.assertTrue(report["model_active"])
 
 
 if __name__ == "__main__":

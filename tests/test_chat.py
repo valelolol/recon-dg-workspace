@@ -20,7 +20,8 @@ import urllib.request
 from unittest import mock
 
 from src.explanation.chat import _CHAT_SYSTEM_PROMPT, _context_facts, chat_answer
-from src.explanation.local_model import LocalModelConfig
+from src.explanation.local_model import (LocalModelConfig,
+                                         chat_completions_url)
 from src.web.workshop import _CHAT_HISTORY_MAX_MESSAGES, Workshop, WorkshopStateError
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,6 +33,11 @@ with open(FIXTURE_LOCKFILE, encoding="utf-8") as f:
 # A clearly fake credential used only to exercise the redaction path; it is
 # never sent anywhere (all transport is injected in these tests).
 FAKE_KEY = "***" + "unit-test-not-a-real-key"
+
+# An empty API key models an unauthenticated local endpoint
+# (llama.cpp server / llama-swap): the key is optional, the endpoint
+# URL is what activates the model.
+NO_AUTH = ""
 
 # OSV-Scanner shaped payload (same fixture as tests/test_workshop.py):
 # alpha 1.0.0 is vulnerable, fixed in 1.1.0.
@@ -271,6 +277,38 @@ class TestChatModelPath(unittest.TestCase):
         self.assertFalse(res["used_llm"])
         self.assertIn("[redacted]", res["error"])
         self.assertNotIn(FAKE_KEY, res["error"])
+
+    def test_empty_api_key_still_uses_configured_endpoint_and_model(self):
+        # Regression (Settings showed "Model active: no" with the endpoint
+        # set): an unauthenticated local endpoint with NO api key must still
+        # send a real completion to the configured endpoint with the selected
+        # model — the key is optional.
+        cfg = _cfg(api_key="", model="qwen4-35b")
+        transport = _RecordingTransport(200, _completion_body(
+            "alpha is critical", model="qwen4-35b"))
+        res = chat_answer("what did we find?", context=None, config=cfg,
+                          transport=transport)
+        self.assertTrue(res["used_llm"])
+        self.assertEqual(res["answer"], "alpha is critical")
+        self.assertEqual(res["model"], "qwen4-35b")
+        self.assertEqual(res["error"], "")
+        request = transport.requests[0]
+        self.assertEqual(request.full_url,
+                         chat_completions_url(cfg.base_url))
+        # Empty bearer token — unauthenticated local endpoints accept it.
+        self.assertEqual(request.headers.get("Authorization"), "Bearer ")
+        _, payload = _sent_messages(transport)
+        self.assertEqual(payload["model"], "qwen4-35b")
+
+    def test_endpoint_failure_with_empty_key_falls_back_clearly(self):
+        # A failing endpoint with no api key falls back to the grounded
+        # deterministic answer with a clear error — never a silent skip.
+        cfg = _cfg(api_key="", model="qwen4-35b")
+        transport = _RecordingTransport(503, b'{"error": "model not loaded"}')
+        res = chat_answer("q", context=None, config=cfg, transport=transport)
+        self.assertFalse(res["used_llm"])
+        self.assertIn("status 503", res["error"])
+        self.assertIn("could not answer the question", res["answer"])
 
     def test_history_is_sanitized_and_capped(self):
         history = [

@@ -10,8 +10,9 @@ hardly-bounded requests) and falls back per-finding to the deterministic text
 on any failure.
 
 By default, ``add_explanations()`` uses the deterministic backend only
-(``use_model=False``).  When ``use_model=True`` and both ``OPENAI_BASE_URL``
-and ``OPENAI_API_KEY`` are set, per-finding data (package name, version,
+(``use_model=False``).  When ``use_model=True`` and ``OPENAI_BASE_URL``
+is set (the API key is optional — local endpoints commonly require no
+authentication), per-finding data (package name, version,
 advisory ID, severity, affected range, fixed versions, recommended action)
 is transmitted to the configured endpoint over the transport in
 ``OPENAI_BASE_URL`` (unencrypted HTTP or HTTPS) along with the API key in
@@ -74,7 +75,7 @@ def add_explanations(
 ) -> Dict[str, Any]:
     """Add an ``ai_explanations`` key to an already-built report.
 
-    * ``use_model`` — if True and a model endpoint/key is configured, the
+    * ``use_model`` — if True and a model endpoint is configured, the
       local-model client is used; it falls back to the deterministic text per
       finding on any failure.  If ``use_model`` is False (or nothing is
       configured) the grounded deterministic text is used directly.
@@ -101,8 +102,9 @@ def add_explanations(
         cfg = config
         if cfg is None:
             cfg = LocalModelConfig()
-        # A model is only "configured" when both an endpoint and a key exist.
-        model_configured = bool(cfg.base_url and cfg.api_key)
+        # A model is only "configured" when an endpoint URL is set.  The API
+        # key is optional (empty for unauthenticated local endpoints).
+        model_configured = bool(cfg.base_url)
         if model_configured:
             entries = OpenAILocalClient(cfg).explain(findings, plan)
         else:
