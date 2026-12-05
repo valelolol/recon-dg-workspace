@@ -47,6 +47,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import zipfile
 from typing import Any, Optional, Union
@@ -298,7 +299,23 @@ class Workshop:
             f.write(text)
         return path
 
-    def _rollback_apply(self) -> None:
+    def _write_to(self, path: str, text: str) -> None:
+        """Write ``text`` to an absolute path, byte-for-byte (no newline
+        translation), so the file keeps its original line endings.
+
+        Used by :meth:`apply` for the manifest / lockfile and their ``.orig``
+        backups: these are edited in place at their REAL paths (which may be
+        nested below the working directory root in an uploaded project tree),
+        never re-rooted through :meth:`_write`'s workdir+basename scheme.
+        """
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def _backup_path(self, path: str) -> str:
+        """The ``.orig`` backup path that sits next to ``path``."""
+        return path + ".orig"
+
+    def _rollback_apply(self) -> list:
         """Restore the manifest and lockfile from the ``.orig`` backups taken
         at the start of :meth:`apply`.
 
@@ -306,15 +323,25 @@ class Workshop:
         failed ``uv lock`` would otherwise leave the working copy inconsistent
         (manifest on the new pin, lockfile still resolving the old one) and
         every later apply/verify would fail against that state. The backups
-        live in the working directory (see :meth:`_write`); they are kept
-        after the rollback so the pre-apply state stays recoverable.
+        sit next to the real files (``<path>.orig``); they are kept after the
+        rollback so the pre-apply state stays recoverable.
+
+        Returns the list of files that could NOT be restored (empty when the
+        rollback fully succeeded) so the caller can tell the user exactly
+        which files need manual recovery instead of silently leaving an
+        inconsistent working copy.
         """
+        failed = []
         for path in (self.manifest, self.lockfile):
             if path is None:
                 continue
-            backup = os.path.join(self.workdir, os.path.basename(path) + ".orig")
+            backup = self._backup_path(path)
             if os.path.exists(backup):
-                shutil.copyfile(backup, path)
+                try:
+                    shutil.copyfile(backup, path)
+                except OSError:
+                    failed.append(path)
+        return failed
 
     def upload_zip(self, zip_b64: Optional[str],
                    zip_name: Optional[str] = None) -> dict:
@@ -1018,6 +1045,27 @@ class Workshop:
         if not packages:
             raise WorkshopStateError("package (a name or list of names) is required")
 
+        # Feature 1 guard: a package already applied this session cannot be
+        # applied a second time. The manifest pin has moved to the applied
+        # version, so re-resolving the stale baseline proposal would fail
+        # with an opaque pin mismatch — reject with a clean, actionable
+        # state error (400) instead of re-editing the manifest for it.
+        history = self.remediation_history
+        applied = (history.get("applied")
+                   if isinstance(history, dict) else None)
+        for a in (applied or []):
+            if not isinstance(a, dict):
+                continue
+            if str(a.get("package_name", "")).lower() not in \
+                    {p.lower() for p in packages}:
+                continue
+            raise WorkshopStateError(
+                f"'{a.get('package_name')}' was already applied this "
+                f"session ({a.get('installed_version', '?')} -> "
+                f"{a.get('target_version', '?')}); it cannot be applied a "
+                "second time. Verify the applied state, or reset to start "
+                "a new project.")
+
         # Resolve each package's proposal (scanner-provided targets only).
         proposals = []
         for pkg in packages:
@@ -1059,8 +1107,11 @@ class Workshop:
 
         manifest_text = self._read(self.manifest)
         # Back up the manifest (and lockfile if present) before any edit so
-        # they are always recoverable.
-        self._write(os.path.basename(self.manifest) + ".orig", manifest_text)
+        # they are always recoverable. Backups sit NEXT TO the real files
+        # (the exact paths _rollback_apply restores from), never re-rooted
+        # through workdir+basename — that would miss a file nested below
+        # the working directory root in an uploaded project tree.
+        self._write_to(self._backup_path(self.manifest), manifest_text)
         new_text = manifest_text
         diffs = []
         for proposal in proposals:
@@ -1069,16 +1120,30 @@ class Workshop:
                     new_text, proposal["package_name"], proposal["installed_version"],
                     proposal["target_version"])
             except RemediationError as exc:
-                raise WorkshopError(str(exc)) from exc
+                # Session-state conflict: the manifest pin no longer matches
+                # the baseline plan (a pin was moved or edited since the
+                # scan). Answer 400 with an actionable message, never a
+                # bare 500.
+                raise WorkshopStateError(
+                    f"cannot apply: {exc}. The working copy no longer "
+                    "matches the baseline plan; re-scan or reset to "
+                    "refresh it.") from exc
             diffs.append(diff)
             try:
                 new_text = apply_manifest_pin(
                     new_text, proposal["package_name"], proposal["installed_version"],
                     proposal["target_version"])
             except RemediationError as exc:
-                raise WorkshopError(str(exc)) from exc
+                # Session-state conflict: the manifest pin no longer matches
+                # the baseline plan (a pin was moved or edited since the
+                # scan). Answer 400 with an actionable message, never a
+                # bare 500.
+                raise WorkshopStateError(
+                    f"cannot apply: {exc}. The working copy no longer "
+                    "matches the baseline plan; re-scan or reset to "
+                    "refresh it.") from exc
         self.progress = "applying changes…"
-        self._write(os.path.basename(self.manifest), new_text)
+        self._write_to(self.manifest, new_text)
 
         # Regenerate the lockfile (package-manager-native). The manifest has
         # already been edited above, so a failure here MUST roll the working
@@ -1090,7 +1155,8 @@ class Workshop:
         # the rollback so the pre-apply state stays recoverable either way.
         lockregenerated = False
         if self.lockfile is not None and os.path.exists(self.lockfile):
-            self._write(os.path.basename(self.lockfile) + ".orig", self._read(self.lockfile))
+            self._write_to(self._backup_path(self.lockfile),
+                           self._read(self.lockfile))
             self.progress = "regenerating lockfile (uv lock)…"
             try:
                 proc = run_tool_subprocess(
@@ -1190,8 +1256,19 @@ class Workshop:
         # (the original plan and the applied record are never erased, and a
         # later re-scan keeps showing this verification).
         self._record_verification()
-        self.report.setdefault("remediation", {})["history"] = \
-            self.remediation_history
+        verification = self.report.setdefault("remediation", {})
+        verification_obj = verification.get("verification")
+        if not isinstance(verification_obj, dict):
+            verification_obj = {}
+            verification["verification"] = verification_obj
+        # The before/after counts live in the retained history record;
+        # backfill them onto the report's verification object so the
+        # verify response is self-contained (status, counts, claim).
+        recorded = (self.remediation_history or {}).get("verification") or {}
+        for key in ("findings_before", "findings_after"):
+            if recorded.get(key) is not None:
+                verification_obj[key] = recorded[key]
+        verification["history"] = self.remediation_history
         self.scan_result = normalize_scan(osv_after)
         self.progress = "verification complete"
         return self.report

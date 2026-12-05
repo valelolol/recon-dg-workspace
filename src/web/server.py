@@ -466,6 +466,16 @@ class _ReportHandler(BaseHTTPRequestHandler):
         except WorkshopError as exc:
             logger.exception("workshop operation failed: %s", exc)
             self._send_json(500, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            # Catch-all: any unhandled exception must produce a JSON error
+            # response, never an empty connection (which the browser reports
+            # as "Failed to fetch"). The error message is surfaced to the
+            # client so the user sees what went wrong; the full traceback is
+            # logged server-side.
+            logger.exception("unhandled error in POST %s", path)
+            self._send_json(500, {
+                "error": "internal server error: %s: %s" % (type(exc).__name__, exc)
+            })
 
     # Apply in-app model settings: update the process environment, the
     # workshop's use_model flag, the /model status, and persist to the local

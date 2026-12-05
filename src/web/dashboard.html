@@ -610,6 +610,15 @@ function renderRemediation(){
   const history=remediation&&remediation.history?remediation.history:null;
   if(history&&history.plan) plan=history.plan;
   const packages=plan&&Array.isArray(plan.packages)?plan.packages:[];
+  // Feature 1: packages already applied this session. The set is built from
+  // the retained server history (survives a re-scan and a page reload)
+  // merged with this page's own apply results. Applied packages are marked
+  // and not offered for re-application; the rest stay actionable.
+  const appliedSet=new Map();
+  if(history&&Array.isArray(history.applied)){
+    history.applied.forEach(a=>appliedSet.set(String(a.package_name).toLowerCase(),a));
+  }
+  Object.keys(applied).forEach(k=>appliedSet.set(k.toLowerCase(),applied[k]));
   if(!packages.length){
     rsec.appendChild(textEl('p',['class','note'],
       'No remediation plan in this report ' +
@@ -650,11 +659,21 @@ function renderRemediation(){
       });
       c.appendChild(toggle);
     }
-    // Interactive remediation (session mode only)
+    // Interactive remediation (session mode only). A package already
+    // applied this session is marked and not offered for re-application —
+    // the server also rejects a second apply (400), so UI and API stay
+    // consistent after a re-scan.
+    const appliedRec=appliedSet.get(name.toLowerCase())||null;
     if(session && session.has_scan){
-      const actions=el('div',['class','remed-actions']);
-      c.appendChild(actions);
-      renderRemediationActions(actions, name);
+      if(appliedRec){
+        c.appendChild(textEl('div',['class','note'],
+          '✓ applied this session: '+(appliedRec.installed_version||p.installed_version||'?')+
+          ' → '+(appliedRec.target_version||'')));
+      }else{
+        const actions=el('div',['class','remed-actions']);
+        c.appendChild(actions);
+        renderRemediationActions(actions, name);
+      }
     }
     rsec.appendChild(c);
   });
@@ -662,7 +681,7 @@ function renderRemediation(){
   // be bumped individually (e.g. requests + urllib3), select the packages to
   // update together and regenerate the lockfile once.
   if(session && session.has_scan){
-    renderBatchApply(packages, rsec);
+    renderBatchApply(packages, rsec, appliedSet);
   }
   // Feature 1: the retained session history — applied package/version bumps
   // and the latest verification result, kept for the whole session (never
@@ -749,16 +768,26 @@ function renderRemediationActions(actions, package, items){
   }).catch(e=>{ statusEl.textContent='could not propose: '+e.message; });
 }
 
-function renderBatchApply(packages, section){
+function renderBatchApply(packages, section, appliedSet){
   const wrap=textEl('div',['class','batch-apply']);
   wrap.appendChild(textEl('h3',null,'Apply selected packages (single lock regeneration)'));
   wrap.appendChild(textEl('div',['class','note'],
     'Some packages cannot be bumped individually (cross-version constraints, e.g. requests + urllib3). '
     +('Select the packages to update together — all pins change and the lockfile is regenerated once.')));
   const checks=[];
+  let appliedCount=0;
   packages.forEach(p=>{
     if(!p.target_version) return;
     const row=el('div',['class','batch-row']);
+    // Feature 1: already-applied packages are shown but not re-applied —
+    // the server rejects a second apply (400), so keep the UI consistent.
+    if(appliedSet&&appliedSet.has(String(p.package_name).toLowerCase())){
+      appliedCount++;
+      row.appendChild(textEl('span',['class','note'],
+        '✓ '+p.package_name+' @ '+(p.installed_version||'unknown')+' — already applied this session'));
+      wrap.appendChild(row);
+      return;
+    }
     const cb=textEl('input',['class','batch-check']);
     cb.setAttribute('type','checkbox');
     row.appendChild(cb);
@@ -769,7 +798,9 @@ function renderBatchApply(packages, section){
     checks.push({name:p.package_name, target:p.target_version, cb});
   });
   if(!checks.length){
-    wrap.appendChild(textEl('p',['class','note'],'No packages with a stable target.'));
+    wrap.appendChild(textEl('p',['class','note'],
+      appliedCount?'All planned packages are already applied this session.'
+                  :'No packages with a stable target.'));
     section.appendChild(wrap);
     return;
   }
@@ -847,6 +878,14 @@ function renderVerification(){
     const status=v.status||'unknown';
     const card=el('div',['class','verif '+(status==='verified'?'verified':'not_run')]);
     card.appendChild(el('div',['class','note'],'status: '+status));
+    // Before/after findings context (totals from the retained verification
+    // record, backfilled by the server onto this object).
+    if(v.findings_before!=null && v.findings_after!=null){
+      const delta=v.findings_after-v.findings_before;
+      card.appendChild(textEl('div',['class','note'],
+        'Findings: '+v.findings_before+' → '+v.findings_after+
+        ' ('+(delta>0?('+'+delta):delta)+' total)'));
+    }
     if(status==='verified'){
       card.appendChild(textEl('div',null,'resolution claimed: true — verified against a user-supplied after scan.'));
       const s=v.summary||{};
