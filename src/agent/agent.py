@@ -196,9 +196,11 @@ class Agent:
         self.severity_threshold = severity_threshold
         self.package_info_source = package_info_source or "OSV-Scanner"
         self.model_client = model_client
-        # Whether the model endpoint is actually configured (endpoint + key).
-        # This is the source of the "model active" label shown to the user; it
-        # is independent of the investigation policy (which stays grounded).
+        # Whether the model endpoint is actually configured (endpoint URL;
+        # the API key is optional — unauthenticated local endpoints are
+        # common). This is the source of the "model active" label shown to
+        # the user; it is independent of the investigation policy (which
+        # stays grounded).
         self._model_active = (
             self.model_client is not None and self.model_client.is_configured()
         )
