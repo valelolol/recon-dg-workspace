@@ -83,7 +83,7 @@ dashboard code.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from src.models.dependency_graph import DependencyGraph, DependencyNode
@@ -369,6 +369,97 @@ def _finding_from(
     )
 
 
+def _merge_alias_findings(findings: list[Finding]) -> list[Finding]:
+    """Collapse OSV-Scanner's duplicate records for the same vulnerability.
+
+    OSV-Scanner 2.6.0 emits one record per database entry: a single
+    vulnerability can appear both as a ``PYSEC-*`` record and as a
+    ``GHSA-*`` record, linked through ``aliases``.  The report path
+    deduplicates those via each package's ``groups`` block; without the
+    same treatment here the agent would double-count one vulnerability
+    twice and its verification counts would contradict the report's
+    ``findings_count`` (e.g. 36 plan items for an 18-finding scan).
+
+    Records whose ``id``/``aliases`` intersect are merged (union-find),
+    preserving first-seen order.  The first record of a group supplies the
+    base evidence (id, spec, published, raw advisory).  Aliases and fixed
+    versions are unioned across the group in first-seen order — fixed
+    versions can differ between database records for the same vulnerability
+    (e.g. a git SHA on one side and a release version on the other) and
+    proposals depend on the full union.  Severity evidence from the record
+    with the highest numeric score wins; when none carries a numeric score
+    the base record's evidence is kept.  Malformed ``unknown`` ids are never
+    used as merge keys.
+    """
+    n = len(findings)
+    if n <= 1:
+        return list(findings)
+
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    id_map: dict[str, list[int]] = {}
+    for i, f in enumerate(findings):
+        ids = {f.vulnerability_id, *f.aliases}
+        ids.discard(None)
+        ids.discard("unknown")
+        for _id in ids:
+            id_map.setdefault(_id, []).append(i)
+    for idxs in id_map.values():
+        for j in idxs[1:]:
+            union(idxs[0], j)
+
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+
+    merged: list[Finding] = []
+    for members in groups.values():
+        base = findings[members[0]]
+        if len(members) == 1:
+            merged.append(base)
+            continue
+        aliases: list[str] = []
+        seen_aliases = {base.vulnerability_id}
+        fixed: list[str] = []
+        seen_fixed: set[str] = set()
+        best = base
+        for i in members:
+            f = findings[i]
+            for a in f.aliases:
+                if a and a not in seen_aliases:
+                    seen_aliases.add(a)
+                    aliases.append(a)
+            for v in f.fixed_versions:
+                if v and v not in seen_fixed:
+                    seen_fixed.add(v)
+                    fixed.append(v)
+            if f.severity_score is not None and (
+                    best.severity_score is None
+                    or f.severity_score > best.severity_score):
+                best = f
+        merged.append(replace(
+            base,
+            aliases=tuple(aliases),
+            fixed_versions=tuple(fixed),
+            severity_score=best.severity_score,
+            severity_vector=best.severity_vector,
+            severity_types=best.severity_types,
+            severity_vectors=best.severity_vectors,
+        ))
+    return merged
+
+
 def normalize_scan(json_payload: dict[str, Any]) -> ScanResult:
     """Normalize a *parsed* OSV-Scanner JSON payload into a :class:`ScanResult`.
 
@@ -427,10 +518,12 @@ def normalize_scan(json_payload: dict[str, Any]) -> ScanResult:
             node = DependencyNode(package_name=name, version=version)
             graph.add_node(node)
             vulns = package.get("vulnerabilities") or []
-            for advisory in vulns:
-                if not isinstance(advisory, dict):
-                    continue
-                findings.append(_finding_from(package, advisory))
+            pkg_findings = [
+                _finding_from(package, advisory)
+                for advisory in vulns
+                if isinstance(advisory, dict)
+            ]
+            findings.extend(_merge_alias_findings(pkg_findings))
 
     return ScanResult(
         graph=graph,

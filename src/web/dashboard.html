@@ -245,8 +245,9 @@
       <h2>Model endpoint</h2>
       <p class="note">Optional local model (OpenAI-compatible endpoint) for plain-language
         explanations. The endpoint is shown; the API key is never displayed.
-        Settings persist locally and take effect immediately — no restart
-        required.</p>
+        Checking the activation box alone changes nothing — click <strong>Save
+        settings</strong> to activate model answers. Saved settings persist
+        across restarts; no server restart is required.</p>
       <div id="settings-panel"></div>
     </div>
   </div>
@@ -741,10 +742,12 @@ function renderRemediationActions(actions, package, items){
         .then(res=>{
           applied[package]={status:res.status,target:proposal.target_version,diff:res.diff};
           status.textContent='applied. lockfile regenerated: '+(res.lockfile_regenerated?'yes':'no').toLowerCase();
+          verifyPending=true; renderVerificationPending();
           const verifyBtn=el('button',['class','act ok'],'Verify');
           row.appendChild(verifyBtn);
           verifyBtn.addEventListener('click',()=>{
             verifyBtn.disabled=true;
+            verifyPending=false;
             const vStatus=el('div',['class','note']);
             row.appendChild(vStatus);
             const stopVerifyPoll=startProgressPoll(vStatus);
@@ -824,13 +827,17 @@ function renderBatchApply(packages, section, appliedSet){
       .then(res=>{
         selected.forEach(c=>{ applied[c.name]={status:res.status,target:c.target,diff:res.diff}; });
         status.textContent='applied. lockfile regenerated: '+(res.lockfile_regenerated?'yes':'no').toLowerCase();
+        verifyPending=true; renderVerificationPending();
         const verifyBtn=el('button',['class','act ok'],'Verify');
         applyBtn.parentNode.insertBefore(verifyBtn, applyBtn);
-        verifyBtn.disabled=true;
+        // The button must be clickable immediately after a successful apply:
+        // it used to be created disabled here, so its click handler could
+        // never fire and the after-scan panel stayed at "not_run" forever.
         const vStatus=el('div',['class','note']);
         wrap.appendChild(vStatus);
         verifyBtn.addEventListener('click',()=>{
           verifyBtn.disabled=true;
+          verifyPending=false;
           const stopVerifyPoll=startProgressPoll(vStatus);
           post('/verify',{})
             .then(vres=>{
@@ -853,6 +860,24 @@ function renderBatchApply(packages, section, appliedSet){
   section.appendChild(wrap);
 }
 
+// After a successful apply, lockfile regeneration proves nothing about which
+// findings are resolved until an after-scan runs. Show an explicit pending
+// state instead of leaving the stale baseline "not_run" card, which reads as
+// if verification had been skipped or was broken. The flag is cleared when
+// Verify runs, when a new scan replaces the baseline, or on reset.
+let verifyPending=false;
+function renderVerificationPending(){
+  const vsec=document.getElementById('verification'); vsec.innerHTML='';
+  vsec.appendChild(textEl('h2',null,'After-scan verification'));
+  const card=el('div',['class','verif','not_run']);
+  card.appendChild(el('div',['class','note'],
+    'status: pending — changes applied, after-scan not run yet'));
+  card.appendChild(textEl('div',['class','note'],
+    'Lockfile regeneration alone does not prove any finding is resolved. ' +
+    'Click Verify to re-scan the project and compare before/after findings.'));
+  vsec.appendChild(card);
+}
+
 // Show a verification error in the main "After-scan verification" section so a
 // failed verify never leaves the panel showing the stale baseline "not_run"
 // status — the user sees exactly why verification could not be completed.
@@ -870,6 +895,7 @@ function renderVerificationError(msg){
 }
 
 function renderVerification(){
+  if(verifyPending){ renderVerificationPending(); return; }
   const vsec=document.getElementById('verification'); vsec.innerHTML='';
   const remediation=report.remediation||null;
   if(remediation&&remediation.verification){
@@ -918,7 +944,13 @@ function renderVerification(){
 function modelNoteText(){
   if(!modelConfig) return null;
   if(modelConfig.model_active){
-    return 'Model endpoint: active ('+(modelConfig.base_url||'endpoint')+' · '+(modelConfig.model||'model')+'). The model supplies explanations, with a deterministic fallback per finding.';
+    let note='Model endpoint: active ('+(modelConfig.base_url||'endpoint')+' · '+(modelConfig.model||'model')+'). The model supplies explanations, with a deterministic fallback per finding.';
+    if(modelConfig.report_explanations==='pending'){
+      note+=' The sample report is served deterministically while its model explanations generate in the background — reload the page when they are ready.';
+    } else if(modelConfig.report_explanations==='failed'){
+      note+=' Background model explanations for the sample report failed; it is served deterministically.';
+    }
+    return note;
   }
   if(modelConfig.use_model){
     return 'Model endpoint: requested but not configured. Set the endpoint URL in the Settings tab (the API key is optional for local endpoints; or uncheck "Use local model"). Explanations use the deterministic fallback.';
@@ -996,6 +1028,9 @@ function renderSettings(){
         testBtn.disabled=false;
         statusEl.textContent=r.connected
           ? 'connection OK: '+r.message
+            +((modelConfig&&modelConfig.model_active)
+               ? ' — model answers active'
+               : ' — model answers are NOT active yet: click Save settings')
           : 'connection failed: '+r.message;
       })
       .catch(e=>{ testBtn.disabled=false; statusEl.textContent='test failed: '+e.message; });
@@ -1041,6 +1076,9 @@ function renderSettings(){
         useModelInput.checked=cfg2.use_model;
         keyInput.value='';
         statusEl.textContent='settings saved. Model active: '+(cfg2.model_active?'yes':'no');
+        // The Q&A tab note reflects the active state; refresh it now so the
+        // user never sees a stale "model turned off" note right after saving.
+        updateChatStatus();
       })
       .catch(e=>{ statusEl.textContent='save failed: '+e.message; });
   });
@@ -1338,6 +1376,7 @@ document.getElementById('scan-btn').addEventListener('click', async function(){
     report=res;
     agentReport=null;
     applied={};
+    verifyPending=false;
     await refreshSession();
     render();
     statusEl.textContent='scan complete: '+(res.findings_count||0)+' findings.';
@@ -1356,6 +1395,7 @@ document.getElementById('reset') && document.getElementById('reset').addEventLis
   try{
     await post('/reset',{});
     report=null; agentReport=null; session=null; applied={};
+    verifyPending=false;
     document.getElementById('session-status').textContent='Session cleared.';
     document.getElementById('scan-btn').disabled=true;
     document.getElementById('upload-status').textContent='';

@@ -410,6 +410,33 @@ def _parse_args(argv: list | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def _restore_saved_model_settings(use_model: bool) -> bool:
+    """Let dashboard-saved model settings override the desktop defaults.
+
+    The dashboard's Settings tab persists model settings to
+    ``~/.recon-dg/settings.json`` (``src.web.server._save_settings``).
+    Without this restore, the desktop app always started its server from the
+    ``config.json`` defaults (model disabled, no endpoint), so settings saved
+    in an earlier run were silently lost on restart: Session Q&A fell back to
+    deterministic mode and the agent note claimed model answers were off even
+    though the user had saved — and the dashboard had shown — an active
+    endpoint. Mirrors the restore ``server.main()`` performs for the
+    standalone server. Returns the (possibly updated) ``use_model`` flag.
+    """
+    from src.web.server import _apply_model_settings, _load_settings
+
+    saved = _load_settings()
+    if not saved:
+        return use_model
+    _apply_model_settings(
+        saved.get("base_url"), saved.get("model"),
+        saved.get("api_key"), use_model,
+    )
+    if "use_model" in saved:
+        use_model = bool(saved["use_model"])
+    return use_model
+
+
 def main(argv: list | None = None) -> int:
     args = _parse_args(argv)
 
@@ -421,6 +448,9 @@ def main(argv: list | None = None) -> int:
     cfg = config.load_config()
     config.apply_model_env(cfg)
     use_model = bool(cfg["model"].get("enabled"))
+    # Dashboard-saved settings (Settings tab) win when present, so model
+    # activation survives an app restart. config.json remains the fallback.
+    use_model = _restore_saved_model_settings(use_model)
     port = args.port or cfg.get("port") or 8000
     host = "127.0.0.1"
 

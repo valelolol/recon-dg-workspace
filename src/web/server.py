@@ -67,6 +67,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -301,6 +302,7 @@ class _ReportHandler(BaseHTTPRequestHandler):
     model_config: Dict[str, Any] = {
         "use_model": False, "base_url_set": False, "api_key_set": False,
         "model_active": False, "base_url": "", "model": "",
+        "report_explanations": "not_needed",
     }
 
     # Class attributes are set in _build_server before the server starts, so
@@ -508,9 +510,51 @@ class _ReportHandler(BaseHTTPRequestHandler):
         pass
 
 
+def _start_report_explanation_refresh(report_path: str,
+                                      model_config: Dict[str, Any]) -> None:
+    """Regenerate the served report with model explanations, in the background.
+
+    The listener must never wait on the model: the explanation layer makes one
+    chat completion per finding (each bounded by the client's 120 s timeout),
+    which can take minutes on a cold or contended endpoint.  The deterministic
+    report is already being served by the time this runs; the daemon thread
+    reruns ``_prepare_report(report_path, use_model=True)`` and swaps the
+    served bytes atomically when the model pass completes.  The state is
+    published through ``model_config["report_explanations"]``
+    (``pending`` → ``ready``/``failed``) so ``GET /model`` and the dashboard
+    never imply a model version that is not actually being served.  Every
+    failure path keeps the deterministic report.
+    """
+    if not report_path or not os.path.isfile(str(report_path)):
+        return
+
+    def _refresh() -> None:
+        try:
+            report = _prepare_report(report_path, use_model=True)
+            data = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8")
+            _ReportHandler.report_bytes = data
+            model_config["report_explanations"] = "ready"
+            logger.info("served report refreshed with model explanations")
+        except Exception:
+            model_config["report_explanations"] = "failed"
+            logger.exception("background model-explanation refresh failed; "
+                             "the deterministic report stays served")
+
+    model_config["report_explanations"] = "pending"
+    threading.Thread(target=_refresh, daemon=True,
+                     name="report-explanations").start()
+
+
 def _build_server(host: str, port: int, report_path: str, use_model: bool,
                   workshop: Optional[Workshop] = None) -> ThreadingHTTPServer:
-    report = _prepare_report(report_path, use_model)
+    # The landing report is always prepared deterministically first.  When a
+    # model endpoint is configured, model explanations for the static report
+    # would be N sequential chat completions (each bounded by the client's
+    # 120 s timeout) — minutes on a cold or contended endpoint — and this call
+    # runs before the listener binds (and, in the desktop app, before the
+    # window opens).  The model version is refreshed in a background thread
+    # and swapped in atomically when ready.
+    report = _prepare_report(report_path, use_model=False)
     report_bytes = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8")
     with open(_resolve_dashboard_path(), "rb") as f:
         dashboard_bytes = f.read()
@@ -534,7 +578,17 @@ def _build_server(host: str, port: int, report_path: str, use_model: bool,
         "base_url_set": base_url_set,
         "api_key_set": api_key_set,
         "model_active": use_model and base_url_set,
+        "report_explanations": "not_needed",
     }
+    if use_model and base_url_set and workshop is None:
+        # Model explanations for the static report are generated off the
+        # request path: the deterministic report is served immediately and
+        # swapped for the model version when the background pass completes.
+        # Workshop mode is excluded: there /report.json serves the live
+        # session, never the static report, so a background pass would spend
+        # the endpoint's inference capacity on bytes that are never served —
+        # competing with the user's own scan and chat requests.
+        _start_report_explanation_refresh(report_path, _ReportHandler.model_config)
     return ThreadingHTTPServer((host, port), _ReportHandler)
 
 

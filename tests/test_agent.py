@@ -115,6 +115,86 @@ class TestNormalizer(unittest.TestCase):
         self.assertEqual(len(scan.graph.nodes), 2)
         self.assertEqual(scan.count(), 0)
 
+    def test_duplicate_alias_records_merge_into_one_finding(self) -> None:
+        """OSV-Scanner 2.6.0 emits the same vulnerability twice — a PYSEC
+        record and its GHSA record, linked via ``aliases``.  The agent must
+        count it once, or plan/verification counts contradict the report's
+        ``findings_count`` (the 36-vs-18 bug)."""
+        raw = {
+            "results": [{
+                "packages": [{
+                    "package": {"name": "PyYAML", "version": "5.1",
+                                "ecosystem": "PyPI"},
+                    "vulnerabilities": [
+                        {
+                            "id": "PYSEC-2020-176",
+                            "aliases": ["CVE-2019-20477",
+                                        "GHSA-3pqx-4fqf-j49f"],
+                            "affected": [{"package": {"ecosystem": "PyPI",
+                                                      "name": "pyyaml"},
+                                          "ranges": [{"events": [
+                                              {"introduced": "0"},
+                                              {"fixed": "5.2b1"}],
+                                              "type": "ECOSYSTEM"}]}],
+                            "severity": None,
+                        },
+                        {
+                            "id": "GHSA-3pqx-4fqf-j49f",
+                            "aliases": ["CVE-2019-20477",
+                                        "PYSEC-2020-176"],
+                            "affected": [{"package": {"ecosystem": "PyPI",
+                                                      "name": "pyyaml"},
+                                          "ranges": [{"events": [
+                                              {"introduced": "0"},
+                                              {"fixed": "5.2"}],
+                                              "type": "ECOSYSTEM"}]}],
+                            "severity": None,
+                        },
+                        {
+                            "id": "PYSEC-2020-96",
+                            "aliases": ["GHSA-6757-jp84-gxfx"],
+                            "affected": [{"package": {"ecosystem": "PyPI",
+                                                      "name": "pyyaml"},
+                                          "ranges": [{"events": [
+                                              {"introduced": "0"},
+                                              {"fixed": "5.3.1"}],
+                                              "type": "ECOSYSTEM"}]}],
+                            "severity": None,
+                        },
+                    ],
+                }],
+            }],
+        }
+        scan = normalize_scan(raw)
+        self.assertEqual(scan.count(), 2)
+        merged = next(f for f in scan.findings
+                      if f.vulnerability_id == "PYSEC-2020-176")
+        # Fixed versions union across the database records (one side carries
+        # 5.2b1, the other 5.2 — proposals depend on the full union).
+        self.assertEqual(merged.fixed_versions, ("5.2b1", "5.2"))
+        # Aliases unioned, base id never listed as its own alias.
+        self.assertIn("GHSA-3pqx-4fqf-j49f", merged.aliases)
+        self.assertIn("CVE-2019-20477", merged.aliases)
+        self.assertNotIn("PYSEC-2020-176", merged.aliases)
+
+    def test_records_without_ids_are_never_merged(self) -> None:
+        """Two records that both lack an id ('unknown') are not evidence of
+        the same vulnerability; they must stay separate findings."""
+        raw = {
+            "results": [{
+                "packages": [{
+                    "package": {"name": "pkg", "version": "1.0",
+                                "ecosystem": "PyPI"},
+                    "vulnerabilities": [
+                        {"aliases": ["CVE-1"]},
+                        {"aliases": ["CVE-2"]},
+                    ],
+                }],
+            }],
+        }
+        scan = normalize_scan(raw)
+        self.assertEqual(scan.count(), 2)
+
     def _scan_one(self, package, vuln, version="5.1") -> ScanResult:
         """Helper: build a one-finding scan around the given advisory ``vuln``."""
         return normalize_scan({

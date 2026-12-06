@@ -32,6 +32,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -321,12 +322,126 @@ def test_prepare_report_adds_explanations_to_real_report() -> None:
     assert out["findings"][0]["severity_score"] is None
 
 
+# ── Background report-explanation refresh tests ───────────────────────────────
+# _build_server must never block on model explanations: the deterministic
+# report is served immediately and the model version is swapped in by a
+# daemon thread (this was the desktop start-up hang: with a saved model
+# setting, _prepare_report(use_model=True) ran N sequential LLM calls before
+# the listener bound).
+
+def test_build_server_does_not_block_on_model_explanations(monkeypatch) -> None:
+    """Deterministic bytes serve first; the background pass swaps in the model version."""
+    with tempfile.TemporaryDirectory() as tmp:
+        report_path = os.path.join(tmp, "report.json")
+        _write_report(report_path, _sample_report())
+        model_pass_ran = threading.Event()
+        real_add = src.web.server.add_explanations
+
+        def fake_add(report, config=None, use_model=False):
+            out = real_add(report, config=config, use_model=False)
+            if use_model:
+                time.sleep(0.2)  # simulate a slow model pass
+                for entry in out.get("ai_explanations", []):
+                    entry["text"] = "[model] " + entry["text"]
+                    entry["source"] = "model"
+                out["explanation_source"]["model"] = len(out.get("findings", []))
+                out["explanation_source"]["deterministic"] = 0
+                model_pass_ran.set()
+            return out
+
+        monkeypatch.setattr(src.web.server, "add_explanations", fake_add)
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+        server = src.web.server._build_server("127.0.0.1", 0, report_path,
+                                              use_model=True)
+        try:
+            # The listener is built immediately, with deterministic bytes.
+            assert (b'"source": "deterministic"'
+                    in src.web.server._ReportHandler.report_bytes)
+            assert (src.web.server._ReportHandler.model_config
+                    ["report_explanations"] == "pending")
+            # The background refresh eventually swaps in the model version.
+            assert model_pass_ran.wait(timeout=15), \
+                "background explanation refresh never ran"
+            deadline = time.time() + 15
+            while (b'"source": "model"'
+                   not in src.web.server._ReportHandler.report_bytes
+                   and time.time() < deadline):
+                time.sleep(0.05)
+            assert (b'"source": "model"'
+                    in src.web.server._ReportHandler.report_bytes)
+            assert (src.web.server._ReportHandler.model_config
+                    ["report_explanations"] == "ready")
+        finally:
+            server.server_close()
+
+
+def test_build_server_refresh_failure_keeps_deterministic_report(monkeypatch) -> None:
+    """A failing background model pass keeps the deterministic report served."""
+    with tempfile.TemporaryDirectory() as tmp:
+        report_path = os.path.join(tmp, "report.json")
+        _write_report(report_path, _sample_report())
+        model_pass_ran = threading.Event()
+        real_add = src.web.server.add_explanations
+
+        def boom_add(report, config=None, use_model=False):
+            if use_model:
+                model_pass_ran.set()
+                raise RuntimeError("endpoint exploded")
+            return real_add(report, config=config, use_model=False)
+
+        monkeypatch.setattr(src.web.server, "add_explanations", boom_add)
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+        server = src.web.server._build_server("127.0.0.1", 0, report_path,
+                                              use_model=True)
+        try:
+            assert (b'"source": "deterministic"'
+                    in src.web.server._ReportHandler.report_bytes)
+            assert model_pass_ran.wait(timeout=15), \
+                "background refresh never ran"
+            deadline = time.time() + 15
+            while (src.web.server._ReportHandler.model_config
+                   ["report_explanations"] != "failed" and time.time() < deadline):
+                time.sleep(0.05)
+            assert (src.web.server._ReportHandler.model_config
+                    ["report_explanations"] == "failed")
+            # The deterministic report is still what is served.
+            assert (b'"source": "deterministic"'
+                    in src.web.server._ReportHandler.report_bytes)
+        finally:
+            server.server_close()
+
+
+def test_build_server_no_model_endpoint_never_refreshes(monkeypatch) -> None:
+    """Without an endpoint configured, no background thread starts."""
+    with tempfile.TemporaryDirectory() as tmp:
+        report_path = os.path.join(tmp, "report.json")
+        _write_report(report_path, _sample_report())
+        started = []
+        monkeypatch.setattr(
+            src.web.server, "_start_report_explanation_refresh",
+            lambda *a, **kw: started.append((a, kw)))
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        server = src.web.server._build_server("127.0.0.1", 0, report_path,
+                                              use_model=True)
+        try:
+            assert started == []
+            assert (src.web.server._ReportHandler.model_config
+                    ["report_explanations"] == "not_needed")
+            assert (b'"source": "deterministic"'
+                    in src.web.server._ReportHandler.report_bytes)
+        finally:
+            server.server_close()
+
+
 # ── CLI-level --model flag tests ──────────────────────────────────────────────
 # These test the *argument-parsing* path (main → argparse → use_model) and
 # the *end-to-end* behavior (env vars configured → request sent / not sent).
 
 def test_cli_model_omitted_defaults_off(monkeypatch):
     """Omitted --model defaults to OFF (use_model=False)."""
+    # Hermetic: never let settings persisted on the host machine
+    # (~/.recon-dg/settings.json, restored by main()) leak into this test.
+    monkeypatch.setattr(src.web.server, "_load_settings", lambda: {})
     captured = []
     def fake_build(*a, **kw):
         # _build_server(host, port, report_path, use_model) — use_model is 4th positional.
@@ -343,6 +458,8 @@ def test_cli_model_omitted_defaults_off(monkeypatch):
 
 def test_cli_model_omitted_defaults_off_with_env(monkeypatch, tmp_path):
     """Omitted --model defaults to OFF even when OPENAI_BASE_URL/OpenAI_API_KEY are set."""
+    # Hermetic: never let settings persisted on the host machine leak in.
+    monkeypatch.setattr(src.web.server, "_load_settings", lambda: {})
     monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9999")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
 
@@ -529,6 +646,47 @@ def test_dashboard_initial_load_has_timeout() -> None:
     assert "fetchWithTimeout('/model'" in script
     # The timeout path renders a visible, human-readable error.
     assert "request timed out" in script
+
+
+def test_dashboard_batch_verify_button_is_clickable_after_apply() -> None:
+    """Regression: after a batch apply the Verify button was created with
+    ``disabled=true`` and never re-enabled, so its click handler could never
+    fire — the after-scan panel stayed at ``not_run`` although the apply had
+    succeeded ("applied, lockfile regenerated: yes"). Nothing between button
+    creation and the click-handler attachment may disable it."""
+    script = _dashboard_script()
+    i = script.index("insertBefore(verifyBtn, applyBtn)")
+    j = script.index("verifyBtn.addEventListener", i)
+    assert "disabled=true" not in script[i:j], (
+        "batch Verify button is disabled between creation and its click "
+        "handler; it would never fire"
+    )
+    # The single-apply path creates its Verify button enabled too.
+    k = script.index("row.appendChild(verifyBtn)")
+    m = script.index("verifyBtn.addEventListener", k)
+    assert "disabled=true" not in script[k:m]
+
+
+def test_dashboard_shows_verification_pending_after_apply() -> None:
+    """After an apply, the panel must show an explicit pending state (changes
+    applied, after-scan not run yet) instead of the stale baseline ``not_run``
+    card, which read as if verification had been skipped or was broken."""
+    script = _dashboard_script()
+    assert "let verifyPending=false;" in script
+    assert "function renderVerificationPending" in script
+    assert "if(verifyPending){ renderVerificationPending(); return; }" in script
+    # Both apply success paths arm the pending state.
+    assert script.count("verifyPending=true; renderVerificationPending();") == 2
+
+
+def test_dashboard_settings_note_requires_explicit_save() -> None:
+    """The Settings tab must not claim settings "take effect immediately":
+    checking the activation box alone does nothing until Save settings is
+    clicked — the exact confusion behind the deterministic-Q&A screenshot."""
+    with open(src.web.server._resolve_dashboard_path(), encoding="utf-8") as f:
+        html = f.read()
+    assert "take effect immediately" not in html
+    assert "click <strong>Save" in html
 
 
 def test_empty_report_serves_no_data_without_crash() -> None:

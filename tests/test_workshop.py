@@ -1119,8 +1119,12 @@ class WorkshopCliStartupTests(unittest.TestCase):
     exclusive. ``--model`` stays OFF by default (deterministic)."""
 
     def _run_main(self, argv):
+        # Hermetic against host state: a saved ~/.recon-dg/settings.json
+        # (written by the Settings tab) is legitimately restored by main() in
+        # production, but these startup-mode tests must not pick it up.
         with mock.patch("src.web.server.Workshop") as workshop_cls, \
-             mock.patch("src.web.server._build_server") as build:
+             mock.patch("src.web.server._build_server") as build, \
+             mock.patch("src.web.server._load_settings", return_value={}):
             build.return_value = mock.Mock(
                 serve_forever=mock.Mock(), server_close=mock.Mock())
             rc = src.web.server.main(["--report", "/dev/null"] + argv)
@@ -1435,6 +1439,43 @@ class WorkshopHttpEndToEndTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, {})
         self.assertNotIn("remediation", body)
+
+    def test_settings_save_activates_model_for_chat(self):
+        # Regression (Windows demo): the saved, checked model setting still
+        # reached /chat as deterministic mode. POST /settings must flip the
+        # exact flag Workshop.chat passes to chat_answer (self.use_model),
+        # and GET /model — which drives the Settings checkbox — must agree
+        # with the server's actual active state after save.
+        with mock.patch("src.web.server._save_settings") as save, \
+             mock.patch.dict(os.environ):
+            status, body = self._request("POST", "/settings", {
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "qwen4-35b",
+                "api_key": "",
+                "use_model": True,
+            })
+            self.assertEqual(status, 200)
+            self.assertTrue(body["use_model"])
+            self.assertTrue(body["model_active"])
+            # The flag chat actually reads is on.
+            self.assertTrue(self.w.use_model)
+            # The checkbox state (GET /model) matches the server state.
+            status, model_body = self._request("GET", "/model")
+            self.assertEqual(status, 200)
+            self.assertTrue(model_body["use_model"])
+            self.assertTrue(model_body["model_active"])
+            # Unchecking and saving flips it back: newest explicit intent
+            # wins, so a deliberately disabled model stays disabled.
+            status, body = self._request("POST", "/settings", {
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "qwen4-35b",
+                "api_key": "",
+                "use_model": False,
+            })
+            self.assertEqual(status, 200)
+            self.assertFalse(body["model_active"])
+            self.assertFalse(self.w.use_model)
+            save.assert_called()
 
     def test_full_workflow_scan_propose_apply_verify(self):
         # Upload lockfile + manifest.
@@ -1828,7 +1869,14 @@ class WorkshopModelConfigTests(unittest.TestCase):
 
     def _serve_with_env(self, use_model, env):
         from src.web.server import _build_server
-        with mock.patch.dict(os.environ, env, clear=False):
+        # Hermetic: the process environment may carry OPENAI_* values (host
+        # shell exports, or main() restoring ~/.recon-dg/settings.json in an
+        # earlier test of the same pytest process).  This test controls the
+        # endpoint configuration explicitly through ``env``, so neutralize
+        # anything not passed in.
+        clean = {"OPENAI_BASE_URL": "", "OPENAI_MODEL": "", "OPENAI_API_KEY": ""}
+        clean.update(env)
+        with mock.patch.dict(os.environ, clean, clear=False):
             server = _build_server("127.0.0.1", 0,
                                    os.path.join(REPO_ROOT, "report.json"),
                                    use_model=use_model, workshop=Workshop())
@@ -1858,6 +1906,31 @@ class WorkshopModelConfigTests(unittest.TestCase):
             self.assertFalse(body["model_active"])
         finally:
             self._stop(server, loop)
+
+    def test_workshop_mode_does_not_refresh_static_report_explanations(self):
+        # Workshop-mode regression: there /report.json serves the live
+        # session, never the static report, so the static report's background
+        # model pass must never start — it would spend the endpoint's
+        # inference capacity (single-slot llama-swap) on bytes that are never
+        # served, competing with the user's own scan and chat requests.
+        from src.web import server as srv
+        started = []
+        orig = srv._start_report_explanation_refresh
+        srv._start_report_explanation_refresh = lambda *a, **kw: started.append((a, kw))
+        try:
+            server, loop = self._serve_with_env(
+                True, {"OPENAI_BASE_URL": "http://127.0.0.1:9999",
+                       "OPENAI_MODEL": "test-model"})
+            try:
+                status, body = self._get_json(server, "/model")
+                self.assertEqual(status, 200)
+                self.assertTrue(body["model_active"])
+                self.assertEqual(body["report_explanations"], "not_needed")
+                self.assertEqual(started, [])
+            finally:
+                self._stop(server, loop)
+        finally:
+            srv._start_report_explanation_refresh = orig
 
     def test_model_active_requires_flag_and_endpoint_key_is_optional(self):
         secret = "top-secret"

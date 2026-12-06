@@ -12,11 +12,74 @@ the Windows launcher:
   ``resizable``).
 """
 
+import json
+import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 from src.desktop import app
+
+
+class TestRestoreSavedModelSettings(unittest.TestCase):
+    """Regression: settings saved from the dashboard (~/.recon-dg/settings.json)
+    were ignored on desktop start-up, so model activation silently reset to
+    "off" on every restart and Session Q&A fell back to deterministic mode
+    even though the user had saved — and the dashboard had shown — an active
+    endpoint."""
+
+    ENV_KEYS = ("OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_API_KEY")
+
+    def setUp(self):
+        self._saved_env = {k: os.environ.get(k) for k in self.ENV_KEYS}
+        for k in self.ENV_KEYS:
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_saved_settings_override_disabled_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            settings = os.path.join(d, "settings.json")
+            with open(settings, "w", encoding="utf-8") as f:
+                json.dump({"base_url": "http://127.0.0.1:9/v1",
+                           "model": "qwen4-35b", "api_key": "",
+                           "use_model": True}, f)
+            with mock.patch("src.web.server._settings_path",
+                            return_value=settings):
+                use_model = app._restore_saved_model_settings(False)
+        self.assertTrue(use_model)
+        self.assertEqual(os.environ.get("OPENAI_BASE_URL"),
+                         "http://127.0.0.1:9/v1")
+        self.assertEqual(os.environ.get("OPENAI_MODEL"), "qwen4-35b")
+
+    def test_no_saved_settings_keeps_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "settings.json")
+            with mock.patch("src.web.server._settings_path",
+                            return_value=missing):
+                use_model = app._restore_saved_model_settings(True)
+        self.assertTrue(use_model)
+        self.assertIsNone(os.environ.get("OPENAI_BASE_URL"))
+
+    def test_saved_use_model_false_overrides_enabled_default(self):
+        # The newest explicit user intent wins: unchecking the box in the
+        # dashboard and saving must also survive a restart.
+        with tempfile.TemporaryDirectory() as d:
+            settings = os.path.join(d, "settings.json")
+            with open(settings, "w", encoding="utf-8") as f:
+                json.dump({"base_url": "http://127.0.0.1:9/v1",
+                           "model": "m", "api_key": "",
+                           "use_model": False}, f)
+            with mock.patch("src.web.server._settings_path",
+                            return_value=settings):
+                use_model = app._restore_saved_model_settings(True)
+        self.assertFalse(use_model)
 
 
 class TestRunWindow(unittest.TestCase):

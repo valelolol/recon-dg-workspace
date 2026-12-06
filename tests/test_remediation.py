@@ -115,6 +115,36 @@ class TestBuildRemediationPlan(unittest.TestCase):
         self.assertEqual(plan["findings_count"], 5)
         self.assertEqual(len(plan["items"]), 5)
 
+    def test_duplicate_alias_records_yield_one_item_per_vulnerability(
+        self,
+    ) -> None:
+        """Symptom-level regression for the 36-vs-18 bug: osv-scanner 2.6.0
+        emits the same vulnerability twice (PYSEC record + alias-linked GHSA
+        record).  The plan must carry one item per unique vulnerability so
+        verification counts agree with the report's ``findings_count``."""
+        raw = copy.deepcopy(_load_osv())
+        # Duplicate one fixture vulnerability as an alias-linked record with
+        # a different fixed version, exactly as osv-scanner emits it.
+        for result in raw["results"]:
+            for p in result["packages"]:
+                if p["package"]["name"] == "PyYAML":
+                    base = p["vulnerabilities"][0]
+                    dup = copy.deepcopy(base)
+                    dup["id"] = "PYSEC-2020-999"
+                    dup["aliases"] = [base["id"]]
+                    for a in dup.get("affected", []):
+                        for rng in a.get("ranges", []):
+                            for e in rng.get("events", []):
+                                if "fixed" in e:
+                                    e["fixed"] = "5.4"
+                    p["vulnerabilities"].append(dup)
+        scan = normalize_scan(raw)
+        plan = build_remediation_plan(scan)
+        # 6 raw records -> 5 unique vulnerabilities (PyYAML's duplicate merges).
+        self.assertEqual(scan.count(), 5)
+        self.assertEqual(plan["findings_count"], 5)
+        self.assertEqual(len(plan["items"]), 5)
+
     def test_fixed_versions_are_verbatim_from_scanner(self) -> None:
         scan = normalize_scan(_load_osv())
         plan = build_remediation_plan(scan)
