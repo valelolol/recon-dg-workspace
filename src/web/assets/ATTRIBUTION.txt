@@ -6,9 +6,8 @@ and served by src/web/server.py under /assets/ so the dashboard loads
 its fonts and background detail offline, with no CDN and no dependence
 on fonts installed on any particular machine.
 
---- BUNDLED -----------------------------------------------------------
+--- BUNDLED: UAV OSD Sans (compact labels / data readouts) -------
 
-UAV OSD Sans (compact labels / data readouts / title fallback)
   Files:        UAV-OSD-Sans-Mono.ttf (sha256 cdc111fe...2f5d6)
                 UAV-OSD-Mono.ttf      (sha256 dc007ad0...4f2af)
   Designer:     Nicholas Kruse
@@ -20,38 +19,63 @@ UAV OSD Sans (compact labels / data readouts / title fallback)
   Note:         The download archive contained no license file; this
                 file records the source and license note in its place.
 
---- NOT YET BUNDLED (files to provide) --------------------------------
+--- BUNDLED: title display fonts (OTF) ---------------------------
 
-1. MARATYPE title display font
-   Source page: https://www.behance.net/gallery/227048755/MARATYPE-custom-display-font
-   Designer:    Artyom Galinov
-   Attachment:  "MARATYPE .zip" (Behance source-file attachment, id 740845;
-                contains maratype.otf)
-   License as listed on Behance: "Personal License"
-   The Behance attachment download is behind a signed, JavaScript-driven
-   flow that could not be completed programmatically. To finish the title
-   treatment: save the .zip, extract maratype.otf into this directory,
-   and uncomment the MARATYPE @font-face block in src/web/dashboard.html.
+Maratype — PRIMARY title face (first in --font-title)
+  File:         Maratype.otf (7,804 B; sha256 6ba00b86...2bba1)
+  Internal names (name table): family "Maratype", style "Regular"
+  Source page:  https://www.behance.net/gallery/227048755/MARATYPE-custom-display-font
+  Designer:     Artyom Galinov
+  Received:     2026-12-07 as a direct user-supplied attachment
+                (Maratype.otf), after the Behance source-file download
+                flow (signed, JavaScript-driven) could not be completed
+                programmatically.
+  Coverage:     166 glyphs; full A-Z, a-z, 0-9 and punctuation needed by
+                the dashboard title (only '%' absent, unused by any UI
+                string). Renders "RECON-DG — Dependency Risk Report"
+                end-to-end with no per-glyph fallback.
+  License:      Behance listing states "Personal License"; the user
+                confirmed on 2026-12-07 that the font is free to use.
 
-2. NuCore Display Font (alternative title treatment)
-   Source page: https://www.behance.net/gallery/227465581/NuCore-Display-Font
-   Designer:    Artyom Galinov
-   Attachment:  "NuCore .otf" (Behance source-file attachment, id 743489)
-   License as listed on Behance: "Personal License"
-   Same retrieval blocker as MARATYPE. Bundle it the same way, then
-   compare MARATYPE vs NuCore in the rendered dashboard (the --font-title
-   stack picks whichever @font-face block is active, in stack order).
+NuCore Condensed — FALLBACK title face (second in --font-title)
+  File:         NuCore-Condensed.otf (7,120 B; sha256 3b0d23c6...e80a)
+                (user attachment arrived as "NuCore-Condensed-.otf";
+                trailing dash dropped for the repo filename)
+  Internal names (name table): family "NuCore Condensed", style "Regular"
+  Source page:  https://www.behance.net/gallery/227465581/NuCore-Display-Font
+                (condensed cut; see also gallery 228644699)
+  Designer:     Artyom Galinov
+  Received:     2026-12-07 as a direct user-supplied attachment.
+  Coverage:     65 glyphs — A-Z, a-z, 0-9, space and a few marks only.
+                Lacks '-', quotes, parentheses and other punctuation, so
+                it cannot render the full dashboard title; kept in the
+                stack strictly as a secondary fallback.
+  License:      Behance listing states "Personal License"; the user
+                confirmed on 2026-12-07 that the font is free to use.
 
-3. Abstract pixel-art banner image -> save as banner.png in this directory
-   The dashboard references /assets/banner.png as a subtle, masked
-   background detail behind the header only (never behind dense findings
-   or forms). Until the file exists, the layer renders nothing and the
-   layout is unaffected.
+Title-font comparison outcome (2026-12-07, rendered in the live dashboard):
+  Maratype was chosen as the primary title face. In side-by-side renders
+  of "RECON-DG — Dependency Risk Report" at the dashboard's 22.4px title
+  size, Maratype showed heavier, more distinctive letterforms with even
+  spacing and no fallback characters; NuCore Condensed showed lower
+  glyph distinctiveness at small size and a visible weight/style mismatch
+  where the hyphen and em dash fell back to another font (it encodes
+  neither). Maratype therefore leads --font-title; NuCore Condensed stays
+  bundled as the second fallback.
 
---- SWAP-IN PROCEDURE (display fonts) ---------------------------------
-  1. Place the .otf file in this directory (flat, next to the .ttf files).
-  2. In src/web/dashboard.html, uncomment the matching @font-face block
-     (MARATYPE / NuCore Display) inside the <style> header comment.
-  3. --font-title already lists 'MARATYPE' and 'NuCore Display' ahead of
-     the fallback chain; per-glyph fallback keeps everything readable
-     until the files are present. No other change is required.
+--- BUNDLED: banner image -----------------------------------------
+
+  File:         banner.jpg (596x335 JPEG; sha256 acdb65b8...ac35)
+                (received 2026-12-07 as the user-supplied abstract
+                pixel-art attachment upload_fsyc2m_n.jpg)
+  Use:          subtle masked background detail behind the header only
+                (body::before, opacity .15, hue-rotated toward the
+                violet palette, faded out before any content region);
+                never behind dense findings or forms.
+
+--- VERIFICATION ---------------------------------------------------
+
+  src/desktop/app.py _self_test asserts HTTP 200 for every bundled asset
+  (both UAV .ttf files, both title .otf files, banner.jpg) against the
+  running server, so a broken --add-data path fails the Windows CI build
+  instead of silently 404ing inside the packaged executable.

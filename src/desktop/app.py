@@ -321,10 +321,13 @@ def _self_test(url: str, tool_info: dict, require_scan: bool = False) -> int:
     check("GET /report.json", _http_get(url + "/report.json") == 200)
     check("GET /model", _http_get(url + "/model") == 200)
     # Bundled dashboard assets must be served offline (fonts for the visual
-    # refresh). A wrong --add-data path in the packaging step would 404 here,
-    # on both the source tree and the frozen executable.
-    check("GET /assets/UAV-OSD-Sans-Mono.ttf (bundled font)",
-          _http_get(url + "/assets/UAV-OSD-Sans-Mono.ttf") == 200)
+    # refresh + the header banner image). A wrong --add-data path in the
+    # packaging step would 404 here, on both the source tree and the frozen
+    # executable.
+    for asset in ("UAV-OSD-Sans-Mono.ttf", "UAV-OSD-Mono.ttf", "Maratype.otf",
+                  "NuCore-Condensed.otf", "banner.jpg"):
+        check(f"GET /assets/{asset} (bundled asset)",
+              _http_get(url + "/assets/" + asset) == 200)
     check("POST /snapshot", _http_post(url + "/snapshot", {}) == 200)
 
     # Tool availability. A tool is usable when it has a resolved path — either

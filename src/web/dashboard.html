@@ -13,13 +13,13 @@
 
      Fonts load from the bundled /assets/ directory (offline, no CDN):
      - UAV OSD Sans Mono for compact labels and data readouts;
-     - the display-font stack for the title resolves to UAV OSD Sans Mono
-       until MARATYPE / NuCore are bundled — see assets/ATTRIBUTION.txt
-       for the swap-in procedure;
+     - Maratype / NuCore Condensed (OTF) for the display title stack —
+       see assets/ATTRIBUTION.txt for sources and the title-font
+       comparison outcome;
      - the system stack for body text and explanations.
 
-     banner.png (abstract pixel-art) renders as a subtle masked background
-     detail behind the header only, never behind dense findings or forms.
+     banner.jpg renders as a subtle masked background detail behind the
+     header only, never behind dense findings or forms.
      ==================================================================== */
   @font-face{
     font-family:'UAV OSD Sans Mono';
@@ -31,20 +31,19 @@
     src:url('/assets/UAV-OSD-Mono.ttf') format('truetype');
     font-weight:400;font-style:normal;font-display:swap;
   }
-  /* Title display fonts — not yet bundled (see assets/ATTRIBUTION.txt).
-     Drop maratype.otf / nucore.otf into src/web/assets/ and uncomment the
-     matching block; --font-title picks it up with no other change.
+  /* Title display fonts (bundled OTFs; see assets/ATTRIBUTION.txt).
+     --font-title lists them in comparison order; the first bundled
+     family that loads wins, the other is kept as a fallback. */
   @font-face{
-    font-family:'MARATYPE';
-    src:url('/assets/maratype.otf') format('opentype');
-    font-display:swap;
+    font-family:'Maratype';
+    src:url('/assets/Maratype.otf') format('opentype');
+    font-weight:400;font-style:normal;font-display:swap;
   }
   @font-face{
-    font-family:'NuCore Display';
-    src:url('/assets/nucore.otf') format('opentype');
-    font-display:swap;
+    font-family:'NuCore Condensed';
+    src:url('/assets/NuCore-Condensed.otf') format('opentype');
+    font-weight:400;font-style:normal;font-display:swap;
   }
-  */
   :root{
     color-scheme:dark;
     --bg:#050508;             /* near-black field */
@@ -63,7 +62,7 @@
     --accent:#9d6bff;
     --ok:#3fb96f; --warn:#ffb52a; --bad:#ff5e62; --yellow:#e2c94c;
     --det:#ada5c9;
-    --font-title:'MARATYPE','NuCore Display','UAV OSD Sans Mono',
+    --font-title:'Maratype','NuCore Condensed','UAV OSD Sans Mono',
       -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;
     --font-label:'UAV OSD Sans Mono',ui-monospace,Menlo,Consolas,monospace;
     --font-body:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,
@@ -83,10 +82,12 @@
       transparent 1px,transparent 3px);
     color:var(--text);line-height:1.45;padding:16px}
   /* Banner slot: subtle masked background detail behind the header only.
-     Invisible (no layout impact) until /assets/banner.png is provided. */
+     banner.jpg is recolored toward the violet palette and faded so it
+     never competes with the title or content. */
   body::before{content:"";position:fixed;top:0;left:0;right:0;
     height:min(300px,45vh);
-    background:url('/assets/banner.png') center top/cover no-repeat;
+    background:url('/assets/banner.jpg') center top/cover no-repeat;
+    filter:hue-rotate(50deg) saturate(.85);
     opacity:.15;pointer-events:none;z-index:0;
     -webkit-mask-image:linear-gradient(180deg,#000 0%,#000 55%,transparent 92%);
     mask-image:linear-gradient(180deg,#000 0%,#000 55%,transparent 92%)}
