@@ -19,9 +19,17 @@ on fonts installed on any particular machine.
   Note:         The download archive contained no license file; this
                 file records the source and license note in its place.
 
---- BUNDLED: title display fonts (OTF) ---------------------------
+--- BUNDLED: title display fonts (OTF) — SPARE, UNUSED -----------
 
-Maratype — PRIMARY title face (first in --font-title)
+NOTE (2026-12-07, later the same day): the user reviewed the rendered
+dashboard and asked for the title to use the same face as the tab/label
+text ("Overview", "Remediation", ...) and for Maratype to be dropped —
+readability was not great.  --font-title is now 'UAV OSD Sans Mono'
+(identical to --font-label); the @font-face rules for both OTFs were
+removed from dashboard.html.  The files remain bundled as documented
+spares in case a display face is revisited; nothing references them.
+
+Maratype — was PRIMARY title face, now unused
   File:         Maratype.otf (7,804 B; sha256 6ba00b86...2bba1)
   Internal names (name table): family "Maratype", style "Regular"
   Source page:  https://www.behance.net/gallery/227048755/MARATYPE-custom-display-font
@@ -37,7 +45,7 @@ Maratype — PRIMARY title face (first in --font-title)
   License:      Behance listing states "Personal License"; the user
                 confirmed on 2026-12-07 that the font is free to use.
 
-NuCore Condensed — FALLBACK title face (second in --font-title)
+NuCore Condensed — was FALLBACK title face, now unused
   File:         NuCore-Condensed.otf (7,120 B; sha256 3b0d23c6...e80a)
                 (user attachment arrived as "NuCore-Condensed-.otf";
                 trailing dash dropped for the repo filename)
@@ -48,20 +56,19 @@ NuCore Condensed — FALLBACK title face (second in --font-title)
   Received:     2026-12-07 as a direct user-supplied attachment.
   Coverage:     65 glyphs — A-Z, a-z, 0-9, space and a few marks only.
                 Lacks '-', quotes, parentheses and other punctuation, so
-                it cannot render the full dashboard title; kept in the
-                stack strictly as a secondary fallback.
+                it cannot render the full dashboard title.
   License:      Behance listing states "Personal License"; the user
                 confirmed on 2026-12-07 that the font is free to use.
 
-Title-font comparison outcome (2026-12-07, rendered in the live dashboard):
-  Maratype was chosen as the primary title face. In side-by-side renders
-  of "RECON-DG — Dependency Risk Report" at the dashboard's 22.4px title
-  size, Maratype showed heavier, more distinctive letterforms with even
-  spacing and no fallback characters; NuCore Condensed showed lower
-  glyph distinctiveness at small size and a visible weight/style mismatch
-  where the hyphen and em dash fell back to another font (it encodes
-  neither). Maratype therefore leads --font-title; NuCore Condensed stays
-  bundled as the second fallback.
+Title-font comparison outcome (2026-12-07, superseded the same day):
+  An initial rendered comparison of "RECON-DG — Dependency Risk Report"
+  at 22.4px favored Maratype on coverage (NuCore lacks '-' and U+2014)
+  and glyph distinctiveness.  The user then reviewed the live render and
+  decided against the display-font treatment entirely: the title now uses
+  UAV OSD Sans Mono, the same face as the tabs and labels, for consistency
+  and readability.  Known cosmetic note: UAV OSD Sans Mono does not encode
+  the em dash (U+2014) in the title, so that single glyph falls back to
+  the next family in the stack.
 
 --- BUNDLED: banner image -----------------------------------------
 

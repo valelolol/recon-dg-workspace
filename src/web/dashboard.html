@@ -7,15 +7,14 @@
 <style>
   /* ==== RECON-DG dashboard visual refresh ================================
      Black field, deep-purple panels, vivid violet (#5300FF) for selected or
-     active controls, restrained neon lime (#C0FE04) for primary actions,
-     focus, and a few highlights.  Flat color blocks and hard edges per the
-     reference art, plus a subtle scanline texture.
+     active controls, and a readable blue (#2563EB, white text) for primary
+     actions, focus, and a few highlights.  Flat color blocks and hard edges
+     per the reference art, plus a subtle scanline texture.
 
      Fonts load from the bundled /assets/ directory (offline, no CDN):
-     - UAV OSD Sans Mono for compact labels and data readouts;
-     - Maratype / NuCore Condensed (OTF) for the display title stack —
-       see assets/ATTRIBUTION.txt for sources and the title-font
-       comparison outcome;
+     - UAV OSD Sans Mono for the title, section headings, compact labels
+       and data readouts (title moved off Maratype on user feedback
+       2026-12-07 — see assets/ATTRIBUTION.txt);
      - the system stack for body text and explanations.
 
      banner.jpg renders as a subtle masked background detail behind the
@@ -31,19 +30,9 @@
     src:url('/assets/UAV-OSD-Mono.ttf') format('truetype');
     font-weight:400;font-style:normal;font-display:swap;
   }
-  /* Title display fonts (bundled OTFs; see assets/ATTRIBUTION.txt).
-     --font-title lists them in comparison order; the first bundled
-     family that loads wins, the other is kept as a fallback. */
-  @font-face{
-    font-family:'Maratype';
-    src:url('/assets/Maratype.otf') format('opentype');
-    font-weight:400;font-style:normal;font-display:swap;
-  }
-  @font-face{
-    font-family:'NuCore Condensed';
-    src:url('/assets/NuCore-Condensed.otf') format('opentype');
-    font-weight:400;font-style:normal;font-display:swap;
-  }
+  /* Maratype.otf / NuCore-Condensed.otf remain bundled in /assets/ as spare
+     candidates (see assets/ATTRIBUTION.txt) but are unused: the title shares
+     the label face per user decision 2026-12-07. */
   :root{
     color-scheme:dark;
     --bg:#050508;             /* near-black field */
@@ -58,19 +47,20 @@
     --violet:#5300ff;         /* selected / active controls */
     --violet-bright:#7a2bff;  /* hover */
     --violet-text:#b18cff;    /* accent text on dark (AA on panels) */
-    --lime:#c0fe04;           /* primary actions, focus, highlights */
+    --blue:#2563eb;           /* primary actions, focus, highlights (white text) */
     --accent:#9d6bff;
     --ok:#3fb96f; --warn:#ffb52a; --bad:#ff5e62; --yellow:#e2c94c;
     --det:#ada5c9;
-    --font-title:'Maratype','NuCore Condensed','UAV OSD Sans Mono',
-      -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;
+    /* Title shares the label face: user decision 2026-12-07 — the Maratype
+       display title read poorly, so tabs/labels are the reference look. */
+    --font-title:'UAV OSD Sans Mono',ui-monospace,Menlo,Consolas,monospace;
     --font-label:'UAV OSD Sans Mono',ui-monospace,Menlo,Consolas,monospace;
     --font-body:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,
       'Helvetica Neue',Arial,sans-serif;
   }
   *{box-sizing:border-box}
   ::selection{background:var(--violet);color:#fff}
-  :focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+  :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
   html{scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
   ::-webkit-scrollbar{width:8px;height:8px}
   ::-webkit-scrollbar-thumb{background:var(--edge);border-radius:4px}
@@ -121,7 +111,7 @@
   .section h2{font-size:.95rem;margin:0 0 8px;color:var(--heading);
     font-family:var(--font-title);letter-spacing:.02em}
   .section h2::before{content:"";display:inline-block;width:9px;height:9px;
-    background:var(--lime);margin-right:8px;vertical-align:baseline}
+    background:var(--blue);margin-right:8px;vertical-align:baseline}
   .note{font-size:.85rem;color:var(--muted);margin-top:4px}
   /* Severity badges: red=high/critical, orange=medium, yellow=low,
      green=clean/verified, neutral=unknown.  Hue families are preserved
@@ -163,10 +153,10 @@
     border:1px solid var(--edge);border-radius:4px;padding:4px 10px;
     font-size:.8rem;cursor:pointer;font-family:var(--font-label)}
   input::placeholder,textarea::placeholder{color:#8d85ab;opacity:1}
-  button.act{background:var(--lime);color:#131a00;border:none;border-radius:4px;
-    padding:6px 14px;font-size:.85rem;cursor:pointer;font-weight:400;
+  button.act{background:var(--blue);color:#fff;border:none;border-radius:4px;
+    padding:6px 14px;font-size:.85rem;cursor:pointer;font-weight:600;
     font-family:var(--font-label);letter-spacing:.05em}
-  button.act:hover:not(:disabled){background:#d2ff41}
+  button.act:hover:not(:disabled){background:#1d4ed8}
   button.act:disabled{background:var(--edge-soft);color:var(--muted);cursor:not-allowed}
   button.act.ok{background:var(--ok);color:#04140a}
   /* Agent panel */
@@ -239,7 +229,7 @@
   .chips .chip.pk{color:var(--text);background:#1c1140;border-color:#4a2f8f}
   .legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px}
   .next-action{margin-top:10px;padding:10px 12px;border:1px solid var(--edge);
-    border-left:3px solid var(--lime);border-radius:4px;font-size:.85rem;
+    border-left:3px solid var(--blue);border-radius:4px;font-size:.85rem;
     color:var(--text);background:var(--card)}
   /* Session Q&A chat */
   .chat-log{max-height:300px;overflow-y:auto;margin-top:8px;display:flex;
