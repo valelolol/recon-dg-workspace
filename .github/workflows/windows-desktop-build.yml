@@ -48,7 +48,7 @@ jobs:
         # `^`. A trailing `^` would be passed to PyInstaller as a literal
         # argument and fail immediately with "unrecognized arguments".
         run: |
-          pyinstaller --onefile --windowed --name RECON-DG --add-data "src/web/dashboard.html;src/web" --add-data "src/desktop/resources;resources" --collect-all webview src/desktop/app.py
+          pyinstaller --onefile --windowed --name RECON-DG --add-data "src/web/dashboard.html;src/web" --add-data "src/desktop/resources;resources" --add-data "src/web/assets;src/web/assets" --collect-all webview src/desktop/app.py
 
       - name: Show built artifact
         run: |

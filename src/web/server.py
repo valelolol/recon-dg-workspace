@@ -101,6 +101,27 @@ def _resolve_dashboard_path() -> str:
         os.path.dirname(os.path.abspath(__file__)), "dashboard.html"))
 
 
+# Bundled dashboard static assets (fonts, banner image).  Flat directory
+# next to dashboard.html: ``src/web/assets`` in source runs; the PyInstaller
+# workflow bundles the same path with --add-data "src/web/assets;src/web/assets",
+# so the frozen app resolves it inside sys._MEIPASS.  Only flat filenames with
+# a known extension are ever served (see _send_asset).
+_ASSET_CONTENT_TYPES = {
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".woff2": "font/woff2",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _resolve_assets_dir() -> str:
+    return os.path.join(
+        os.path.dirname(_resolve_dashboard_path()), "assets")
+
+
 # ---------------------------------------------------------------------------
 # Model endpoint settings (in-app; the user never edits env vars or relaunches)
 # ---------------------------------------------------------------------------
@@ -319,6 +340,27 @@ class _ReportHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
         self._send(status, "application/json; charset=utf-8", body)
 
+    def _send_asset(self, name: str) -> None:
+        """Serve a bundled dashboard asset (font, image) by flat filename.
+
+        Only plain filenames inside the assets directory resolve; any
+        traversal, subdirectory, dotfile, NUL byte, or unknown extension is
+        a 404.  Served ``no-store`` like every other response so a stale
+        bundle can never be cached across versions.
+        """
+        ext = os.path.splitext(name)[1].lower()
+        if (not name or "/" in name or "\\" in name or "\0" in name
+                or name.startswith(".") or ext not in _ASSET_CONTENT_TYPES):
+            self._send(404, "text/plain; charset=utf-8", b"Not Found")
+            return
+        try:
+            with open(os.path.join(_resolve_assets_dir(), name), "rb") as f:
+                payload = f.read()
+        except OSError:
+            self._send(404, "text/plain; charset=utf-8", b"Not Found")
+            return
+        self._send(200, _ASSET_CONTENT_TYPES[ext], payload)
+
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html", "/dashboard.html"):
@@ -341,6 +383,8 @@ class _ReportHandler(BaseHTTPRequestHandler):
             # API key is never echoed to the client. Served in both read-only
             # and workshop mode so the dashboard can surface the config state.
             self._send_json(200, self.model_config)
+        elif path.startswith("/assets/"):
+            self._send_asset(path[len("/assets/"):])
         else:
             self._send(404, "text/plain; charset=utf-8", b"Not Found")
 

@@ -1,0 +1,57 @@
+RECON-DG bundled dashboard assets — attribution and license notes
+==================================================================
+This directory is bundled into the Windows desktop executable by the
+"windows-desktop-build.yml" workflow (--add-data "src/web/assets;src/web/assets")
+and served by src/web/server.py under /assets/ so the dashboard loads
+its fonts and background detail offline, with no CDN and no dependence
+on fonts installed on any particular machine.
+
+--- BUNDLED -----------------------------------------------------------
+
+UAV OSD Sans (compact labels / data readouts / title fallback)
+  Files:        UAV-OSD-Sans-Mono.ttf (sha256 cdc111fe...2f5d6)
+                UAV-OSD-Mono.ttf      (sha256 dc007ad0...4f2af)
+  Designer:     Nicholas Kruse
+  Source page:  https://www.dafont.com/uav-osd-sans.font?fpp=200
+  Downloaded:   https://dl.dafont.com/dl/?f=uav_osd_sans (2026-12-07)
+  License:      DaFont listing states "100% Free" with the author note
+                "Font is free to use for personal or commercial use."
+                Author site: https://nicholaskruse.com
+  Note:         The download archive contained no license file; this
+                file records the source and license note in its place.
+
+--- NOT YET BUNDLED (files to provide) --------------------------------
+
+1. MARATYPE title display font
+   Source page: https://www.behance.net/gallery/227048755/MARATYPE-custom-display-font
+   Designer:    Artyom Galinov
+   Attachment:  "MARATYPE .zip" (Behance source-file attachment, id 740845;
+                contains maratype.otf)
+   License as listed on Behance: "Personal License"
+   The Behance attachment download is behind a signed, JavaScript-driven
+   flow that could not be completed programmatically. To finish the title
+   treatment: save the .zip, extract maratype.otf into this directory,
+   and uncomment the MARATYPE @font-face block in src/web/dashboard.html.
+
+2. NuCore Display Font (alternative title treatment)
+   Source page: https://www.behance.net/gallery/227465581/NuCore-Display-Font
+   Designer:    Artyom Galinov
+   Attachment:  "NuCore .otf" (Behance source-file attachment, id 743489)
+   License as listed on Behance: "Personal License"
+   Same retrieval blocker as MARATYPE. Bundle it the same way, then
+   compare MARATYPE vs NuCore in the rendered dashboard (the --font-title
+   stack picks whichever @font-face block is active, in stack order).
+
+3. Abstract pixel-art banner image -> save as banner.png in this directory
+   The dashboard references /assets/banner.png as a subtle, masked
+   background detail behind the header only (never behind dense findings
+   or forms). Until the file exists, the layer renders nothing and the
+   layout is unaffected.
+
+--- SWAP-IN PROCEDURE (display fonts) ---------------------------------
+  1. Place the .otf file in this directory (flat, next to the .ttf files).
+  2. In src/web/dashboard.html, uncomment the matching @font-face block
+     (MARATYPE / NuCore Display) inside the <style> header comment.
+  3. --font-title already lists 'MARATYPE' and 'NuCore Display' ahead of
+     the fallback chain; per-glyph fallback keeps everything readable
+     until the files are present. No other change is required.
