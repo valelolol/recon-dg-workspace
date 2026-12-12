@@ -161,7 +161,19 @@ def normalize(osv_path: str) -> Dict[str, Any]:
                 aliases = list(group.get("aliases", []))
                 all_ids = frozenset(ids) | frozenset(aliases)
                 max_sev = group.get("max_severity")
-                severity_score: Optional[float] = float(max_sev) if max_sev is not None else None
+                # OSV-Scanner 2.6.0 emits "" (empty string) for groups whose
+                # advisories carry only a qualitative rating and no CVSS score
+                # (e.g. cryptography 3.3.1's bundled-OpenSSL advisories, rated
+                # database_specific.severity "LOW"). Unparseable severities
+                # become None — never a fabricated number — matching this
+                # module's float | None contract and the downstream
+                # "score not reported" rendering in the explanation layer.
+                try:
+                    severity_score: Optional[float] = (
+                        float(max_sev) if max_sev is not None and str(max_sev).strip() else None
+                    )
+                except (TypeError, ValueError):
+                    severity_score = None
                 key = (all_ids, pkg_name, pkg_ver)
 
                 if key not in findings:

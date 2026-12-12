@@ -1,0 +1,74 @@
+[
+  {
+    "text": "The pyyaml package at version 5.1 is flagged by maintainer advisory PYSEC-2020-176 with a CVSS score of 9.8, indicating a critical-severity issue. The scanner lists 5.2b1 and 5.2 as fixed versions, but no specific recommended action is provided for this finding.",
+    "source": "model"
+  },
+  {
+    "text": "The pyyaml package at version 5.1 is flagged by the OSV-Scanner under advisory PYSEC-2020-96, a maintainer advisory with a CVSS score of 9.8; the published date and affected range are unspecified. The scanner lists 5.3.1 as a fixed version, but no recommended action is provided for this finding.",
+    "source": "model"
+  },
+  {
+    "text": "pyyaml@5.1 [PyPI] is vulnerable via advisory PYSEC-2021-142 (CVE-2020-14343, GHSA-8q59-q68h-6hv4, PYSEC-2021-142); CVSS 9.8 is reported",
+    "source": "deterministic"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner with vulnerability ID PYSEC-2018-32, a maintainer advisory carrying a CVSS score of 9.8; the affected range and publication date are unspecified. The scanner lists version 1.23 as a fixed version, though no fix verification is claimed here. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner under vulnerability ID PYSEC-2026-1994, a maintainer advisory with a CVSS score of 8.9; the affected range and publication date are unspecified. The scanner lists version 2.6.0 as a fixed version. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by vulnerability PYSEC-2026-4177, a maintainer advisory with a CVSS score of 8.9; the affected range and publication date are unspecified. The scanner lists version 2.8.0 as a fixed version, but no recommended action was provided for this finding.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged with vulnerability PYSEC-2019-133, a maintainer advisory with a CVSS score of 8.7; the affected range and publication date are unspecified. The scanner lists version 1.24.2 as a fixed version, but no recommended action was provided for this finding.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner with vulnerability ID PYSEC-2023-192, a maintainer advisory carrying a CVSS score of 8.1. The scanner lists fixed versions as 1.26.17, 2",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner with vulnerability PYSEC-2020-148, a maintainer advisory carrying a CVSS score of 6.9. The scanner lists fixed versions 1dd69c5c5982fae7c87a620d487c2ebf7a6b436b and 1.25.9, though no specific affected range or publication date was provided. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "The requests package at version 2.28.0 is flagged by a maintainer advisory (PYSEC-2023-74) with a CVSS score of 6.1; the affected range and publication date are unspecified. The scanner lists fixed versions 74ea7cf7a6a27a4eeb2ae24e162bcc942a6706d5 and 2.31.0. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner with vulnerability ID PYSEC-2019-132, a maintainer advisory carrying a CVSS score of 6.1; the affected range and publication date are unspecified. The scanner lists version 1.24.3 as a fixed version. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner under vulnerability ID PYSEC-2023-207, a maintainer advisory with a reported CVSS score of 6.1; the affected range and publication date are unspecified. The scanner lists commit adb358f8e06865406d1f05e581a16cbea2136fbc and version 1.24.2 as fixed versions, but this does not confirm the fix is verified. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is affected by vulnerability PYSEC-2023-212, a maintainer advisory with a CVSS score of 5.7. The scanner lists fixed versions 4e98d57809dacab1cbe625fddeec1a290c478",
+    "source": "model"
+  },
+  {
+    "text": "The requests package at version 2.28.0 is flagged by vulnerability PYSEC-2026-1873, a maintainer advisory with a CVSS score of 5.6; the affected range and publication date are unspecified. The scanner lists version 2.32.0 as a fixed version. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "The requests package at version 2.28.0 is flagged by vulnerability PYSEC-2026-2275, a maintainer advisory with a CVSS score of 5.5; the affected range and publication date are unspecified. The scanner lists version 2.33.0 as a fixed version. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "The requests package at version 2.28.0 is flagged by vulnerability PYSEC-2026-1872, a maintainer advisory with a CVSS score of 5.3; the affected range and publication date are unspecified. The scanner provides 2.32.4 as a fixed version, but no fix verification is claimed. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner with vulnerability ID PYSEC-2026-1999, a maintainer advisory carrying a CVSS score of 5.3. The scanner lists 2.5.0 as a fixed version, though no specific affected range or publication date was provided. The recommended action for this finding is none.",
+    "source": "model"
+  },
+  {
+    "text": "urllib3 version 1.21.1 is flagged by the OSV-Scanner as affected by vulnerability PYSEC-2026-1995, a maintainer advisory with a CVSS score of 4.4; the publication date and affected range are unspecified. The scanner lists 1.26.19 and 2.2.2 as fixed versions, but no recommended action was provided for this finding.",
+    "source": "model"
+  }
+]

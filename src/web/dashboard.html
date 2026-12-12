@@ -1296,8 +1296,13 @@ function post(path, body){
     body: body==null?undefined:JSON.stringify(body),
   }).then(r=>{
     if(!r.ok){
-      return r.json().then(j=>{ throw new Error((j&&j.error)||('status '+r.status)); })
-        .catch(()=>{ throw new Error('status '+r.status); });
+      // Two-argument then: the second callback handles only a JSON-parse
+      // failure of the error body. A message thrown by the first callback
+      // (the server's own error text) must propagate — a chained .catch
+      // would swallow it and replace it with a generic "status N".
+      return r.json().then(
+        j=>{ throw new Error((j&&j.error)||('status '+r.status)); },
+        ()=>{ throw new Error('status '+r.status); });
     }
     return r.json();
   });

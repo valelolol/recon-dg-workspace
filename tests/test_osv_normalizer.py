@@ -112,6 +112,36 @@ def _malformed_missing_ids() -> dict:
     }
 
 
+def _empty_max_severity() -> dict:
+    """OSV-Scanner 2.6.0 shape when an advisory has no CVSS score.
+
+    Groups whose advisories carry only a qualitative rating (e.g.
+    ``database_specific.severity: "LOW"`` with no numeric score) come back
+    with ``max_severity: ""`` — the empty string, not ``None``. Mirrors the
+    real cryptography 3.3.1 bundled-OpenSSL advisories
+    (GHSA-5cpq-8wj7-hf2v and friends) that turned a demo scan into a 500.
+    """
+    return {
+        "results": [
+            {
+                "packages": [
+                    {
+                        "package": {"name": "cryptography", "version": "3.3.1", "ecosystem": "PyPI"},
+                        "groups": [
+                            {
+                                "ids": ["GHSA-5cpq-8wj7-hf2v"],
+                                "aliases": ["GHSA-5cpq-8wj7-hf2v"],
+                                "max_severity": "",
+                            }
+                        ],
+                    }
+                ]
+            }
+        ],
+        "experimental_config": {"licenses": {"summary": False}},
+    }
+
+
 # ── tests ──────────────────────────────────────────────────────────────────────
 
 class TestCleanScan:
@@ -178,6 +208,44 @@ class TestGrouping:
     def test_empty_ids_skipped(self, tmp_path: Path) -> None:
         report = normalize(str(_write(tmp_path, _malformed_missing_ids())))
         assert len(report["findings"]) == 0
+
+
+class TestUnparseableMaxSeverity:
+    """Regression: osv-scanner 2.6.0 emits max_severity "" for advisories
+    with no CVSS score; float("") used to raise ValueError and turn the
+    whole scan into an HTTP 500."""
+
+    def test_empty_string_becomes_none(self, tmp_path: Path) -> None:
+        report = normalize(str(_write(tmp_path, _empty_max_severity())))
+        assert len(report["findings"]) == 1
+        f = report["findings"][0]
+        # Never fabricate a numeric score for an unparseable severity.
+        assert f["severity_score"] is None
+        assert f["package_name"] == "cryptography"
+        assert f["vulnerability_id"] == "GHSA-5cpq-8wj7-hf2v"
+
+    def test_none_and_whitespace_become_none(self, tmp_path: Path) -> None:
+        for raw in (None, "   ", ""):
+            obj = _empty_max_severity()
+            obj["results"][0]["packages"][0]["groups"][0]["max_severity"] = raw
+            report = normalize(str(_write(tmp_path, obj)))
+            assert report["findings"][0]["severity_score"] is None, repr(raw)
+
+    def test_numeric_severity_still_converted(self, tmp_path: Path) -> None:
+        """The guard must not regress the normal path (string or float)."""
+        for raw, expected in (("7.5", 7.5), (9.8, 9.8)):
+            obj = _empty_max_severity()
+            obj["results"][0]["packages"][0]["groups"][0]["max_severity"] = raw
+            report = normalize(str(_write(tmp_path, obj)))
+            assert report["findings"][0]["severity_score"] == expected
+
+    def test_report_counts_survive(self, tmp_path: Path) -> None:
+        """A finding with no score must not poison report-level counts."""
+        report = normalize(str(_write(tmp_path, _empty_max_severity())))
+        assert report["findings_count"] == 1
+        assert report["total_unique_vulnerabilities"] >= 1
+        # No fabricated severity: high-severity count stays 0.
+        assert report["high_severity_count"] == 0
 
 
 class TestSeverityLabel:
